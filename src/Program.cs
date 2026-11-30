@@ -8,18 +8,21 @@ public class Program
     {
         var builder = WebApplication.CreateBuilder(args);
         builder.Services.AddHttpClient();
+        builder.Services.AddSingleton<ISessionCookieAuthenticator>(_ => SessionCookieAuthenticator.CreateFromEnvironment());
+        builder.Services.AddSingleton<INotesDocumentRepository, PostgresNotesDocumentRepository>();
+        builder.Services.AddSingleton<INotesDocumentService, NotesDocumentService>();
         builder.Services.AddCors(options =>
         {
-            options.AddDefaultPolicy(policy =>
+            options.AddPolicy("Website", policy =>
             {
                 policy.SetIsOriginAllowed(_ => true)
                       .AllowAnyHeader()
                       .AllowAnyMethod()
                       .AllowCredentials();
             });
-            options.AddPolicy("Website", policy =>
+            options.AddPolicy(NotesDocumentApi.NotesCorsPolicyName, policy =>
             {
-                policy.SetIsOriginAllowed(_ => true)
+                policy.WithOrigins(NotesDocumentApi.AllowedOrigins)
                       .AllowAnyHeader()
                       .AllowAnyMethod()
                       .AllowCredentials();
@@ -28,7 +31,6 @@ public class Program
 
         var app = builder.Build();
         app.UseCors();
-        app.UseCors("Website");
 
         // Create the Discord client
         var discordClient = CreateDiscordClient();
@@ -49,6 +51,7 @@ public class Program
         ContactEmail.Configure(app);
         WordGenerator.Configure(app);
         WtTextGenerator.Configure(app);
+        NotesDocumentApi.Configure(app);
 
         app.Run();
     }

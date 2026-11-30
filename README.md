@@ -1,5 +1,45 @@
 # Discord bot
 
+## Notes cloud sync API
+
+The backend now exposes account-scoped notes document persistence for `notes.darketomaly.com`.
+
+### Endpoints
+
+- `GET /v1/notes/document?workspaceId=default`
+  - Requires authenticated session cookie.
+  - Returns either the current document snapshot or an empty payload when no cloud document exists yet.
+- `PUT /v1/notes/document`
+  - Requires authenticated session cookie.
+  - JSON body:
+    - `workspaceId` (optional, defaults to `default`)
+    - `baseVersion` (required, non-negative integer)
+    - `document` (required JSON object)
+  - Uses optimistic concurrency. If `baseVersion` is stale, returns `409` with:
+    - `error: "version_conflict"`
+    - `current: { workspaceId, version, updatedAt, document }`
+
+### Required environment variables for notes auth
+
+- `AUTH_SESSION_SECRET` (must match `framework-site`, minimum 32 characters)
+
+Optional:
+
+- `SESSION_COOKIE_NAME` (defaults to `darketomaly_session`)
+
+### CORS for notes API
+
+Credentialed CORS for notes document endpoints is restricted to:
+
+- `https://darketomaly.com`
+- `https://notes.darketomaly.com`
+
+### Database migration
+
+Apply the SQL migration file:
+
+- `src/Database/Migrations/20261130_notes_documents.sql`
+
 ## Installation
 Install via https://api.darketomaly.com/install-discord-bot
 
