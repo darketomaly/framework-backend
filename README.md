@@ -46,6 +46,48 @@ Apply the SQL migration file:
 
 - `src/Database/Migrations/20261130_notes_documents.sql`
 
+## Production rollout checklist (framework-site + framework-backend + notes)
+
+### Environment variables by repo
+
+| Repo | Required | Optional |
+|---|---|---|
+| `framework-site` | `AUTH_SESSION_SECRET`, `GITHUB_CLIENT_ID`, `GITHUB_CLIENT_SECRET` | `GITHUB_OAUTH_REDIRECT_URI`, `AUTH_COOKIE_DOMAIN`, `AUTH_COOKIE_SECURE`, `AUTH_BASE_DOMAIN` |
+| `framework-backend` | `DATABASE_URL`, `AUTH_SESSION_SECRET` | `SESSION_COOKIE_NAME` (defaults to `darketomaly_session`) |
+| `notes` | none | none |
+
+### Migration and deploy order
+
+1. Apply `src/Database/Migrations/20261130_notes_documents.sql`.
+2. Deploy this backend and validate:
+   - `GET /v1/auth/session`
+   - `GET /v1/notes/document?workspaceId=default`
+   - `PUT /v1/notes/document`
+3. Deploy `framework-site` with matching `AUTH_SESSION_SECRET`.
+4. Deploy `notes`.
+
+### Manual smoke test script
+
+1. Logged-out local notes persist across refresh.
+2. Login switches user to cloud-backed notes.
+3. Two open tabs stay in sync during edits.
+4. Second device/browser for same account sees same notes.
+5. Logout returns to local-only notes mode.
+
+### Observability checklist
+
+- Watch for `401` increases on `/v1/auth/session` and `/v1/notes/document`.
+- Watch for `503 storage_unavailable` from DB/connectivity issues.
+- Track `409 version_conflict` rate; sustained spikes indicate high contention.
+- Alert on repeated `auth_not_configured` responses.
+
+### Rollback plan
+
+1. If migration-related failures occur, roll back backend app version and keep schema (non-destructive additive migration).
+2. If endpoint behavior regresses, redeploy previous known-good backend image.
+3. If frontend sync path fails, roll back `notes` frontend; local persistence remains available.
+4. Keep `AUTH_SESSION_SECRET` stable during rollback to preserve active sessions.
+
 ## Installation
 Install via https://api.darketomaly.com/install-discord-bot
 
