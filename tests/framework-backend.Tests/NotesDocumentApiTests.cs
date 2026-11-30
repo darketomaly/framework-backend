@@ -26,6 +26,25 @@ public sealed class NotesDocumentApiTests
     }
 
     [Fact]
+    public async Task GetDocument_WithAuthenticatedSessionAndNoStoredDocument_ReturnsEmptyEnvelope()
+    {
+        await using var fixture = await CreateFixtureAsync();
+        var token = CreateSessionToken(userId: 9001);
+
+        var getRequest = new HttpRequestMessage(HttpMethod.Get, "/v1/notes/document");
+        getRequest.Headers.Add("Cookie", $"{SessionCookieName}={token}");
+
+        var response = await fixture.Client.SendAsync(getRequest);
+
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        using var json = JsonDocument.Parse(await response.Content.ReadAsStringAsync());
+        Assert.Equal("default", json.RootElement.GetProperty("workspaceId").GetString());
+        Assert.Equal(0, json.RootElement.GetProperty("version").GetInt64());
+        Assert.Equal(JsonValueKind.Null, json.RootElement.GetProperty("updatedAt").ValueKind);
+        Assert.Equal(JsonValueKind.Null, json.RootElement.GetProperty("document").ValueKind);
+    }
+
+    [Fact]
     public async Task PutDocument_FirstSaveAndReadBack_Succeeds()
     {
         await using var fixture = await CreateFixtureAsync();
@@ -58,6 +77,138 @@ public sealed class NotesDocumentApiTests
         using var getJson = JsonDocument.Parse(await getResponse.Content.ReadAsStringAsync());
         Assert.Equal(1, getJson.RootElement.GetProperty("version").GetInt64());
         Assert.Equal("first-save", getJson.RootElement.GetProperty("document").GetProperty("title").GetString());
+    }
+
+    [Fact]
+    public async Task PutDocument_WithoutWorkspaceId_UsesDefaultWorkspace()
+    {
+        await using var fixture = await CreateFixtureAsync();
+        var token = CreateSessionToken(userId: 4444);
+
+        var saveResponse = await SendPutDocumentAsync(
+            fixture.Client,
+            token,
+            """
+            {
+              "baseVersion": 0,
+              "document": { "version": 1, "title": "implicit-default" }
+            }
+            """);
+
+        Assert.Equal(HttpStatusCode.OK, saveResponse.StatusCode);
+        using (var saveJson = JsonDocument.Parse(await saveResponse.Content.ReadAsStringAsync()))
+        {
+            Assert.Equal("default", saveJson.RootElement.GetProperty("workspaceId").GetString());
+            Assert.Equal("implicit-default", saveJson.RootElement.GetProperty("document").GetProperty("title").GetString());
+        }
+
+        var getRequest = new HttpRequestMessage(HttpMethod.Get, "/v1/notes/document");
+        getRequest.Headers.Add("Cookie", $"{SessionCookieName}={token}");
+        var getResponse = await fixture.Client.SendAsync(getRequest);
+
+        Assert.Equal(HttpStatusCode.OK, getResponse.StatusCode);
+        using var getJson = JsonDocument.Parse(await getResponse.Content.ReadAsStringAsync());
+        Assert.Equal("default", getJson.RootElement.GetProperty("workspaceId").GetString());
+        Assert.Equal("implicit-default", getJson.RootElement.GetProperty("document").GetProperty("title").GetString());
+    }
+
+    [Fact]
+    public async Task Documents_AreIsolatedPerUserWithinSameWorkspace()
+    {
+        await using var fixture = await CreateFixtureAsync();
+        var userOneToken = CreateSessionToken(userId: 5101);
+        var userTwoToken = CreateSessionToken(userId: 5102);
+
+        var userOneSave = await SendPutDocumentAsync(
+            fixture.Client,
+            userOneToken,
+            """
+            {
+              "workspaceId": "default",
+              "baseVersion": 0,
+              "document": { "version": 1, "title": "user-one-doc" }
+            }
+            """);
+        Assert.Equal(HttpStatusCode.OK, userOneSave.StatusCode);
+
+        var userTwoGetRequest = new HttpRequestMessage(HttpMethod.Get, "/v1/notes/document?workspaceId=default");
+        userTwoGetRequest.Headers.Add("Cookie", $"{SessionCookieName}={userTwoToken}");
+        var userTwoGetResponse = await fixture.Client.SendAsync(userTwoGetRequest);
+
+        Assert.Equal(HttpStatusCode.OK, userTwoGetResponse.StatusCode);
+        using (var userTwoGetJson = JsonDocument.Parse(await userTwoGetResponse.Content.ReadAsStringAsync()))
+        {
+            Assert.Equal(0, userTwoGetJson.RootElement.GetProperty("version").GetInt64());
+            Assert.Equal(JsonValueKind.Null, userTwoGetJson.RootElement.GetProperty("document").ValueKind);
+        }
+
+        var userTwoSave = await SendPutDocumentAsync(
+            fixture.Client,
+            userTwoToken,
+            """
+            {
+              "workspaceId": "default",
+              "baseVersion": 0,
+              "document": { "version": 1, "title": "user-two-doc" }
+            }
+            """);
+        Assert.Equal(HttpStatusCode.OK, userTwoSave.StatusCode);
+
+        var userOneGetRequest = new HttpRequestMessage(HttpMethod.Get, "/v1/notes/document?workspaceId=default");
+        userOneGetRequest.Headers.Add("Cookie", $"{SessionCookieName}={userOneToken}");
+        var userOneGetResponse = await fixture.Client.SendAsync(userOneGetRequest);
+
+        Assert.Equal(HttpStatusCode.OK, userOneGetResponse.StatusCode);
+        using var userOneGetJson = JsonDocument.Parse(await userOneGetResponse.Content.ReadAsStringAsync());
+        Assert.Equal(1, userOneGetJson.RootElement.GetProperty("version").GetInt64());
+        Assert.Equal("user-one-doc", userOneGetJson.RootElement.GetProperty("document").GetProperty("title").GetString());
+    }
+
+    [Fact]
+    public async Task Documents_AreIsolatedPerWorkspaceForSameUser()
+    {
+        await using var fixture = await CreateFixtureAsync();
+        var token = CreateSessionToken(userId: 6101);
+
+        var rootWorkspaceSave = await SendPutDocumentAsync(
+            fixture.Client,
+            token,
+            """
+            {
+              "workspaceId": "default",
+              "baseVersion": 0,
+              "document": { "version": 1, "title": "root-workspace" }
+            }
+            """);
+        Assert.Equal(HttpStatusCode.OK, rootWorkspaceSave.StatusCode);
+
+        var companyWorkspaceSave = await SendPutDocumentAsync(
+            fixture.Client,
+            token,
+            """
+            {
+              "workspaceId": "company",
+              "baseVersion": 0,
+              "document": { "version": 1, "title": "company-workspace" }
+            }
+            """);
+        Assert.Equal(HttpStatusCode.OK, companyWorkspaceSave.StatusCode);
+
+        var rootGetRequest = new HttpRequestMessage(HttpMethod.Get, "/v1/notes/document?workspaceId=default");
+        rootGetRequest.Headers.Add("Cookie", $"{SessionCookieName}={token}");
+        var rootGetResponse = await fixture.Client.SendAsync(rootGetRequest);
+
+        var companyGetRequest = new HttpRequestMessage(HttpMethod.Get, "/v1/notes/document?workspaceId=company");
+        companyGetRequest.Headers.Add("Cookie", $"{SessionCookieName}={token}");
+        var companyGetResponse = await fixture.Client.SendAsync(companyGetRequest);
+
+        Assert.Equal(HttpStatusCode.OK, rootGetResponse.StatusCode);
+        Assert.Equal(HttpStatusCode.OK, companyGetResponse.StatusCode);
+
+        using var rootGetJson = JsonDocument.Parse(await rootGetResponse.Content.ReadAsStringAsync());
+        using var companyGetJson = JsonDocument.Parse(await companyGetResponse.Content.ReadAsStringAsync());
+        Assert.Equal("root-workspace", rootGetJson.RootElement.GetProperty("document").GetProperty("title").GetString());
+        Assert.Equal("company-workspace", companyGetJson.RootElement.GetProperty("document").GetProperty("title").GetString());
     }
 
     [Fact]
