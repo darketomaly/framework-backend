@@ -23,6 +23,8 @@
 
     <ItemGroup>
       <Compile Remove="tests\**\*.cs" />
+      <None Remove="tests\**\*" />
+      <Content Remove="tests\**\*" />
       <None Include="src\Database\Migrations\**\*.sql" />
     </ItemGroup>
 

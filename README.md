@@ -53,6 +53,11 @@ The backend now exposes account-scoped notes document persistence for `notes.dar
     - `ownerUserId` (optional): target owner account for shared collaboration sessions.
     - `boardId` (optional for owner, required for shared sessions): scope root board id used for access enforcement.
   - Enforces hierarchical read access using the same scoped authorization resolver as document endpoints.
+- `GET /v1/notes/share/user-suggestions?q=<query>&limit=<1-10>`
+  - Requires authenticated session cookie.
+  - Proxies GitHub public user search for invite autocomplete suggestions.
+  - `q` supports GitHub login-style characters (letters, numbers, hyphens), and optional leading `@` is accepted.
+  - Returns normalized query and a suggestion list (`userId`, `login`, `avatarUrl`, `profileUrl`).
 
 ### Required environment variables for notes auth
 
@@ -63,6 +68,7 @@ The backend verifies the shared `darketomaly_session` cookie locally (no per-req
 Optional:
 
 - `SESSION_COOKIE_NAME` (defaults to `darketomaly_session`)
+- `GITHUB_API_TOKEN` (optional GitHub token used by `/v1/notes/share/user-suggestions` to raise lookup rate limits)
 
 ### CORS for notes API
 
@@ -89,7 +95,7 @@ Rollback script for the sharing foundation migration:
 | Repo | Required | Optional |
 |---|---|---|
 | `framework-site` | `AUTH_SESSION_SECRET`, `GITHUB_CLIENT_ID`, `GITHUB_CLIENT_SECRET` | `GITHUB_OAUTH_REDIRECT_URI`, `AUTH_COOKIE_DOMAIN`, `AUTH_COOKIE_SECURE`, `AUTH_BASE_DOMAIN` |
-| `framework-backend` | `DATABASE_URL`, `AUTH_SESSION_SECRET` | `SESSION_COOKIE_NAME` (defaults to `darketomaly_session`) |
+| `framework-backend` | `DATABASE_URL`, `AUTH_SESSION_SECRET` | `SESSION_COOKIE_NAME` (defaults to `darketomaly_session`), `GITHUB_API_TOKEN` (optional) |
 | `notes` | none | none |
 
 ### Migration and deploy order
@@ -100,6 +106,7 @@ Rollback script for the sharing foundation migration:
    - `GET /v1/auth/session`
    - `GET /v1/notes/document?workspaceId=default`
    - `PUT /v1/notes/document`
+   - `GET /v1/notes/share/user-suggestions?q=dark`
    - `GET /v1/notes/realtime/session?workspaceId=default`
 4. Deploy `framework-site` with matching `AUTH_SESSION_SECRET`.
 5. Deploy `notes`.
