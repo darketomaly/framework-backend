@@ -11,6 +11,7 @@ public class Program
         builder.Services.AddSingleton<ISessionCookieAuthenticator>(_ => SessionCookieAuthenticator.CreateFromEnvironment());
         builder.Services.AddSingleton<INotesDocumentRepository, PostgresNotesDocumentRepository>();
         builder.Services.AddSingleton<INotesDocumentService, NotesDocumentService>();
+        builder.Services.AddSingleton<INotesAuthorizationResolver, NotesAuthorizationResolver>();
         builder.Services.AddCors(options =>
         {
             options.AddPolicy("Website", policy =>
