@@ -1,4 +1,5 @@
 using System.Text.Json;
+using System.Text.Json.Nodes;
 
 namespace framework_backend;
 
@@ -24,6 +25,8 @@ public static class NotesDocumentApi
         HttpContext context,
         ISessionCookieAuthenticator sessionAuthenticator,
         INotesDocumentService notesDocumentService,
+        INotesShareGrantRepository shareGrantRepository,
+        INotesAuthorizationResolver authorizationResolver,
         CancellationToken cancellationToken)
     {
         var authResult = sessionAuthenticator.Authenticate(context.Request);
@@ -64,10 +67,41 @@ public static class NotesDocumentApi
             });
         }
 
+        if (!TryResolveTargetOwnerUserId(
+                actorUserId: authResult.User.Id,
+                rawOwnerUserId: context.Request.Query.TryGetValue("ownerUserId", out var ownerValues)
+                    ? ownerValues.ToString()
+                    : null,
+                out var targetOwnerUserId,
+                out var ownerUserIdError))
+        {
+            return Results.BadRequest(new
+            {
+                error = "invalid_owner_user_id",
+                message = ownerUserIdError
+            });
+        }
+
+        var requestedBoardId = context.Request.Query.TryGetValue("boardId", out var boardValues)
+            ? boardValues.ToString()
+            : null;
+        if (!string.IsNullOrWhiteSpace(requestedBoardId) &&
+            !NotesSharingContracts.TryNormalizeScopeRootBoardId(
+                requestedBoardId,
+                out requestedBoardId,
+                out var requestedBoardError))
+        {
+            return Results.BadRequest(new
+            {
+                error = "invalid_board_id",
+                message = requestedBoardError
+            });
+        }
+
         try
         {
             var current = await notesDocumentService.GetCurrentAsync(
-                authResult.User.Id,
+                targetOwnerUserId,
                 workspaceId,
                 cancellationToken);
             if (current is null)
@@ -75,13 +109,16 @@ public static class NotesDocumentApi
                 return Results.Ok(new
                 {
                     workspaceId,
+                    ownerUserId = targetOwnerUserId,
                     version = 0,
                     updatedAt = (string?)null,
                     document = (object?)null
                 });
             }
 
-            if (!TryParseDocumentJson(current.DocumentJson, out var document))
+            if (!TryParseDocumentJson(current.DocumentJson, out var currentDocumentElement) ||
+                !NotesDocumentScope.TryParseDocumentNode(current.DocumentJson, out var currentDocumentNode) ||
+                currentDocumentNode is null)
             {
                 return Results.Json(
                     new
@@ -92,12 +129,90 @@ public static class NotesDocumentApi
                     statusCode: StatusCodes.Status500InternalServerError);
             }
 
+            var shouldScopeResponse =
+                targetOwnerUserId != authResult.User.Id ||
+                !string.IsNullOrWhiteSpace(requestedBoardId);
+            if (!shouldScopeResponse)
+            {
+                return Results.Ok(new
+                {
+                    workspaceId = current.WorkspaceId,
+                    version = current.Version,
+                    updatedAt = current.UpdatedAt.ToUniversalTime().ToString("O"),
+                    document = currentDocumentElement
+                });
+            }
+
+            var effectiveBoardId = requestedBoardId;
+            if (string.IsNullOrWhiteSpace(effectiveBoardId))
+            {
+                if (!NotesDocumentScope.TryReadRootBoardId(currentDocumentNode, out effectiveBoardId))
+                {
+                    return Results.Json(
+                        new
+                        {
+                            error = "invalid_stored_document",
+                            message = "Stored document payload is missing root board information."
+                        },
+                        statusCode: StatusCodes.Status500InternalServerError);
+                }
+            }
+
+            var grants = await shareGrantRepository.ListForPrincipalAsync(
+                ownerUserId: targetOwnerUserId,
+                workspaceId: workspaceId,
+                principalUserId: authResult.User.Id,
+                cancellationToken: cancellationToken);
+            var accessDecision = authorizationResolver.ResolveAccess(new NotesAccessRequest(
+                OwnerUserId: targetOwnerUserId,
+                ActorUserId: authResult.User.Id,
+                WorkspaceId: workspaceId,
+                RequestedBoardId: effectiveBoardId,
+                DocumentTree: currentDocumentElement,
+                Grants: grants));
+            if (!accessDecision.CanRead)
+            {
+                return Results.Json(
+                    new
+                    {
+                        error = "forbidden",
+                        message = "You do not have read access to that board scope."
+                    },
+                    statusCode: StatusCodes.Status403Forbidden);
+            }
+
+            if (!NotesDocumentScope.TryProjectScopedDocument(
+                    currentDocumentNode,
+                    effectiveBoardId,
+                    out var scopedDocument,
+                    out var ancestryBoardIds) ||
+                scopedDocument is null)
+            {
+                return Results.Json(
+                    new
+                    {
+                        error = "forbidden",
+                        message = "Requested board scope is not readable."
+                    },
+                    statusCode: StatusCodes.Status403Forbidden);
+            }
+
             return Results.Ok(new
             {
                 workspaceId = current.WorkspaceId,
+                ownerUserId = targetOwnerUserId,
                 version = current.Version,
                 updatedAt = current.UpdatedAt.ToUniversalTime().ToString("O"),
-                document
+                document = scopedDocument,
+                scope = new
+                {
+                    boardId = effectiveBoardId,
+                    ancestryBoardIds
+                },
+                access = ToAccessDto(
+                    workspaceId,
+                    accessDecision,
+                    isWorkspaceOwner: targetOwnerUserId == authResult.User.Id)
             });
         }
         catch (NotesRepositoryUnavailableException exception)
@@ -117,6 +232,8 @@ public static class NotesDocumentApi
         HttpContext context,
         ISessionCookieAuthenticator sessionAuthenticator,
         INotesDocumentService notesDocumentService,
+        INotesShareGrantRepository shareGrantRepository,
+        INotesAuthorizationResolver authorizationResolver,
         CancellationToken cancellationToken)
     {
         var authResult = sessionAuthenticator.Authenticate(context.Request);
@@ -195,37 +312,145 @@ public static class NotesDocumentApi
             });
         }
 
-        var documentJson = payload.Document.GetRawText();
-
-        try
+        if (!TryResolveTargetOwnerUserId(
+                actorUserId: authResult.User.Id,
+                rawOwnerUserId: payload.OwnerUserId?.ToString(),
+                out var targetOwnerUserId,
+                out var ownerUserIdError))
         {
-            var saveResult = await notesDocumentService.SaveAsync(
+            return Results.BadRequest(new
+            {
+                error = "invalid_owner_user_id",
+                message = ownerUserIdError
+            });
+        }
+
+        var isScopedWrite =
+            targetOwnerUserId != authResult.User.Id ||
+            !string.IsNullOrWhiteSpace(payload.ScopeRootBoardId);
+
+        if (!isScopedWrite)
+        {
+            return await HandleUnscopedWriteAsync(
                 authResult.User.Id,
                 workspaceId,
                 payload.BaseVersion.Value,
-                documentJson,
+                payload.Document.GetRawText(),
+                notesDocumentService,
+                cancellationToken);
+        }
+
+        if (!NotesSharingContracts.TryNormalizeScopeRootBoardId(
+                payload.ScopeRootBoardId,
+                out var scopeRootBoardId,
+                out var scopeRootBoardError))
+        {
+            return Results.BadRequest(new
+            {
+                error = "invalid_scope_root_board_id",
+                message = scopeRootBoardError
+            });
+        }
+
+        var incomingScopedDocumentJson = payload.Document.GetRawText();
+        if (!NotesDocumentScope.TryParseDocumentNode(incomingScopedDocumentJson, out var incomingScopedDocumentNode) ||
+            incomingScopedDocumentNode is null)
+        {
+            return Results.BadRequest(new
+            {
+                error = "invalid_document",
+                message = "document must be a JSON object."
+            });
+        }
+
+        try
+        {
+            var current = await notesDocumentService.GetCurrentAsync(
+                targetOwnerUserId,
+                workspaceId,
+                cancellationToken);
+            if (current is null)
+            {
+                return Results.Json(
+                    new
+                    {
+                        error = "version_conflict",
+                        current = new
+                        {
+                            workspaceId,
+                            version = 0,
+                            updatedAt = (string?)null,
+                            document = (object?)null
+                        }
+                    },
+                    statusCode: StatusCodes.Status409Conflict);
+            }
+
+            if (!TryParseDocumentJson(current.DocumentJson, out var currentDocumentElement) ||
+                !NotesDocumentScope.TryParseDocumentNode(current.DocumentJson, out var currentDocumentNode) ||
+                currentDocumentNode is null)
+            {
+                return Results.Json(
+                    new
+                    {
+                        error = "invalid_stored_document",
+                        message = "Stored document payload is invalid JSON."
+                    },
+                    statusCode: StatusCodes.Status500InternalServerError);
+            }
+
+            var grants = await shareGrantRepository.ListForPrincipalAsync(
+                ownerUserId: targetOwnerUserId,
+                workspaceId: workspaceId,
+                principalUserId: authResult.User.Id,
+                cancellationToken: cancellationToken);
+            var accessDecision = authorizationResolver.ResolveAccess(new NotesAccessRequest(
+                OwnerUserId: targetOwnerUserId,
+                ActorUserId: authResult.User.Id,
+                WorkspaceId: workspaceId,
+                RequestedBoardId: scopeRootBoardId,
+                DocumentTree: currentDocumentElement,
+                Grants: grants));
+            if (!accessDecision.CanEdit)
+            {
+                return Results.Json(
+                    new
+                    {
+                        error = "forbidden",
+                        message = "You do not have edit access to that board scope."
+                    },
+                    statusCode: StatusCodes.Status403Forbidden);
+            }
+
+            if (!NotesDocumentScope.TryMergeScopedDocument(
+                    currentDocumentNode,
+                    scopeRootBoardId,
+                    incomingScopedDocumentNode,
+                    out var mergedDocument) ||
+                mergedDocument is null)
+            {
+                return Results.BadRequest(new
+                {
+                    error = "invalid_scope_document",
+                    message = "document must represent the provided scopeRootBoardId subtree."
+                });
+            }
+
+            var saveResult = await notesDocumentService.SaveAsync(
+                targetOwnerUserId,
+                workspaceId,
+                payload.BaseVersion.Value,
+                mergedDocument.ToJsonString(),
                 cancellationToken);
             if (saveResult.Status == NotesSaveStatus.Saved && saveResult.Current is not null)
             {
-                var current = saveResult.Current;
-                if (!TryParseDocumentJson(current.DocumentJson, out var document))
-                {
-                    return Results.Json(
-                        new
-                        {
-                            error = "invalid_stored_document",
-                            message = "Stored document payload is invalid JSON."
-                        },
-                        statusCode: StatusCodes.Status500InternalServerError);
-                }
-
-                return Results.Ok(new
-                {
-                    workspaceId = current.WorkspaceId,
-                    version = current.Version,
-                    updatedAt = current.UpdatedAt.ToUniversalTime().ToString("O"),
-                    document
-                });
+                return BuildScopedSuccessResponse(
+                    saveResult.Current,
+                    targetOwnerUserId,
+                    workspaceId,
+                    scopeRootBoardId,
+                    accessDecision,
+                    isWorkspaceOwner: targetOwnerUserId == authResult.User.Id);
             }
 
             if (saveResult.Current is null)
@@ -245,31 +470,15 @@ public static class NotesDocumentApi
                     statusCode: StatusCodes.Status409Conflict);
             }
 
-            var conflictCurrent = saveResult.Current;
-            if (!TryParseDocumentJson(conflictCurrent.DocumentJson, out var conflictDocument))
-            {
-                return Results.Json(
-                    new
-                    {
-                        error = "invalid_stored_document",
-                        message = "Stored document payload is invalid JSON."
-                    },
-                    statusCode: StatusCodes.Status500InternalServerError);
-            }
-
-            return Results.Json(
-                new
-                {
-                    error = "version_conflict",
-                    current = new
-                    {
-                        workspaceId = conflictCurrent.WorkspaceId,
-                        version = conflictCurrent.Version,
-                        updatedAt = conflictCurrent.UpdatedAt.ToUniversalTime().ToString("O"),
-                        document = conflictDocument
-                    }
-                },
-                statusCode: StatusCodes.Status409Conflict);
+            return BuildScopedConflictResponse(
+                saveResult.Current,
+                targetOwnerUserId,
+                workspaceId,
+                scopeRootBoardId,
+                grants,
+                authorizationResolver,
+                authResult.User.Id,
+                isWorkspaceOwner: targetOwnerUserId == authResult.User.Id);
         }
         catch (NotesRepositoryUnavailableException exception)
         {
@@ -282,6 +491,257 @@ public static class NotesDocumentApi
                 },
                 statusCode: StatusCodes.Status503ServiceUnavailable);
         }
+    }
+
+    private static async Task<IResult> HandleUnscopedWriteAsync(
+        long actorUserId,
+        string workspaceId,
+        long baseVersion,
+        string documentJson,
+        INotesDocumentService notesDocumentService,
+        CancellationToken cancellationToken)
+    {
+        var saveResult = await notesDocumentService.SaveAsync(
+            actorUserId,
+            workspaceId,
+            baseVersion,
+            documentJson,
+            cancellationToken);
+        if (saveResult.Status == NotesSaveStatus.Saved && saveResult.Current is not null)
+        {
+            var current = saveResult.Current;
+            if (!TryParseDocumentJson(current.DocumentJson, out var document))
+            {
+                return Results.Json(
+                    new
+                    {
+                        error = "invalid_stored_document",
+                        message = "Stored document payload is invalid JSON."
+                    },
+                    statusCode: StatusCodes.Status500InternalServerError);
+            }
+
+            return Results.Ok(new
+            {
+                workspaceId = current.WorkspaceId,
+                version = current.Version,
+                updatedAt = current.UpdatedAt.ToUniversalTime().ToString("O"),
+                document
+            });
+        }
+
+        if (saveResult.Current is null)
+        {
+            return Results.Json(
+                new
+                {
+                    error = "version_conflict",
+                    current = new
+                    {
+                        workspaceId,
+                        version = 0,
+                        updatedAt = (string?)null,
+                        document = (object?)null
+                    }
+                },
+                statusCode: StatusCodes.Status409Conflict);
+        }
+
+        var conflictCurrent = saveResult.Current;
+        if (!TryParseDocumentJson(conflictCurrent.DocumentJson, out var conflictDocument))
+        {
+            return Results.Json(
+                new
+                {
+                    error = "invalid_stored_document",
+                    message = "Stored document payload is invalid JSON."
+                },
+                statusCode: StatusCodes.Status500InternalServerError);
+        }
+
+        return Results.Json(
+            new
+            {
+                error = "version_conflict",
+                current = new
+                {
+                    workspaceId = conflictCurrent.WorkspaceId,
+                    version = conflictCurrent.Version,
+                    updatedAt = conflictCurrent.UpdatedAt.ToUniversalTime().ToString("O"),
+                    document = conflictDocument
+                }
+            },
+            statusCode: StatusCodes.Status409Conflict);
+    }
+
+    private static IResult BuildScopedSuccessResponse(
+        NotesDocumentSnapshot savedSnapshot,
+        long ownerUserId,
+        string workspaceId,
+        string scopeRootBoardId,
+        NotesAccessDecision accessDecision,
+        bool isWorkspaceOwner)
+    {
+        if (!NotesDocumentScope.TryParseDocumentNode(savedSnapshot.DocumentJson, out var savedDocumentNode) ||
+            savedDocumentNode is null ||
+            !NotesDocumentScope.TryProjectScopedDocument(
+                savedDocumentNode,
+                scopeRootBoardId,
+                out var scopedDocument,
+                out var ancestryBoardIds) ||
+            scopedDocument is null)
+        {
+            return Results.Json(
+                new
+                {
+                    error = "invalid_stored_document",
+                    message = "Stored document payload is invalid JSON."
+                },
+                statusCode: StatusCodes.Status500InternalServerError);
+        }
+
+        return Results.Ok(new
+        {
+            workspaceId = savedSnapshot.WorkspaceId,
+            ownerUserId,
+            version = savedSnapshot.Version,
+            updatedAt = savedSnapshot.UpdatedAt.ToUniversalTime().ToString("O"),
+            document = scopedDocument,
+            scope = new
+            {
+                boardId = scopeRootBoardId,
+                ancestryBoardIds
+            },
+            access = ToAccessDto(
+                workspaceId,
+                accessDecision,
+                isWorkspaceOwner)
+        });
+    }
+
+    private static IResult BuildScopedConflictResponse(
+        NotesDocumentSnapshot currentSnapshot,
+        long ownerUserId,
+        string workspaceId,
+        string scopeRootBoardId,
+        IReadOnlyList<NotesShareGrantContext> grants,
+        INotesAuthorizationResolver authorizationResolver,
+        long actorUserId,
+        bool isWorkspaceOwner)
+    {
+        if (!TryParseDocumentJson(currentSnapshot.DocumentJson, out var currentDocumentElement) ||
+            !NotesDocumentScope.TryParseDocumentNode(currentSnapshot.DocumentJson, out var currentDocumentNode) ||
+            currentDocumentNode is null)
+        {
+            return Results.Json(
+                new
+                {
+                    error = "invalid_stored_document",
+                    message = "Stored document payload is invalid JSON."
+                },
+                statusCode: StatusCodes.Status500InternalServerError);
+        }
+
+        var accessDecision = authorizationResolver.ResolveAccess(new NotesAccessRequest(
+            OwnerUserId: ownerUserId,
+            ActorUserId: actorUserId,
+            WorkspaceId: workspaceId,
+            RequestedBoardId: scopeRootBoardId,
+            DocumentTree: currentDocumentElement,
+            Grants: grants));
+        if (!accessDecision.CanRead)
+        {
+            return Results.Json(
+                new
+                {
+                    error = "forbidden",
+                    message = "You do not have read access to that board scope."
+                },
+                statusCode: StatusCodes.Status403Forbidden);
+        }
+
+        if (!NotesDocumentScope.TryProjectScopedDocument(
+                currentDocumentNode,
+                scopeRootBoardId,
+                out var scopedConflictDocument,
+                out var ancestryBoardIds) ||
+            scopedConflictDocument is null)
+        {
+            return Results.Json(
+                new
+                {
+                    error = "forbidden",
+                    message = "Requested board scope is not readable."
+                },
+                statusCode: StatusCodes.Status403Forbidden);
+        }
+
+        return Results.Json(
+            new
+            {
+                error = "version_conflict",
+                current = new
+                {
+                    workspaceId = currentSnapshot.WorkspaceId,
+                    ownerUserId,
+                    version = currentSnapshot.Version,
+                    updatedAt = currentSnapshot.UpdatedAt.ToUniversalTime().ToString("O"),
+                    document = scopedConflictDocument,
+                    scope = new
+                    {
+                        boardId = scopeRootBoardId,
+                        ancestryBoardIds
+                    },
+                    access = ToAccessDto(
+                        workspaceId,
+                        accessDecision,
+                        isWorkspaceOwner)
+                }
+            },
+            statusCode: StatusCodes.Status409Conflict);
+    }
+
+    private static NotesEffectiveAccessDto ToAccessDto(
+        string workspaceId,
+        NotesAccessDecision decision,
+        bool isWorkspaceOwner)
+    {
+        return new NotesEffectiveAccessDto(
+            WorkspaceId: workspaceId,
+            IsWorkspaceOwner: isWorkspaceOwner,
+            EffectiveRole: decision.EffectiveRole,
+            CanRead: decision.CanRead,
+            CanEdit: decision.CanEdit,
+            EffectiveScopes: decision.EffectiveBoardScopeIds
+                .Select(scopeRootBoardId => new NotesShareScopeDto(
+                    WorkspaceId: workspaceId,
+                    ScopeRootBoardId: scopeRootBoardId,
+                    IncludesDescendants: true))
+                .ToArray());
+    }
+
+    private static bool TryResolveTargetOwnerUserId(
+        long actorUserId,
+        string? rawOwnerUserId,
+        out long ownerUserId,
+        out string errorMessage)
+    {
+        ownerUserId = actorUserId;
+        errorMessage = string.Empty;
+
+        if (string.IsNullOrWhiteSpace(rawOwnerUserId))
+        {
+            return true;
+        }
+
+        if (!long.TryParse(rawOwnerUserId.Trim(), out var parsedOwnerUserId) || parsedOwnerUserId <= 0)
+        {
+            errorMessage = "ownerUserId must be a positive integer when provided.";
+            return false;
+        }
+
+        ownerUserId = parsedOwnerUserId;
+        return true;
     }
 
     private static bool TryParseDocumentJson(string documentJson, out JsonElement document)

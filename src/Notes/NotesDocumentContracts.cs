@@ -40,5 +40,7 @@ public sealed class SaveNotesDocumentRequest
 {
     public string? WorkspaceId { get; init; }
     public long? BaseVersion { get; init; }
+    public long? OwnerUserId { get; init; }
+    public string? ScopeRootBoardId { get; init; }
     public JsonElement Document { get; init; }
 }

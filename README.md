@@ -18,7 +18,7 @@ The backend now exposes account-scoped notes document persistence for `notes.dar
   - grants on a scope board inherit to descendants,
   - overlapping grants choose strongest role (`editor` over `viewer`),
   - revoked/non-accepted grants are ignored.
-- This stage does not change runtime notes endpoint behavior yet; it prepares a shared contract surface for upcoming invite/access enforcement work.
+- Runtime notes endpoints now support scoped collaboration read/write enforcement when `ownerUserId`/scope parameters are used, while preserving existing owner full-document flows.
 
 ### Endpoints
 
@@ -29,15 +29,22 @@ The backend now exposes account-scoped notes document persistence for `notes.dar
 - `GET /v1/notes/document?workspaceId=default`
   - Requires authenticated session cookie.
   - Returns either the current document snapshot or an empty payload when no cloud document exists yet.
+  - Optional scoped-collaboration query parameters:
+    - `ownerUserId` (optional): target owner account to read from; defaults to authenticated user.
+    - `boardId` (optional): requested board scope root id.
+  - Scoped reads enforce authorization and return only the requested subtree (plus scope/access metadata).
 - `PUT /v1/notes/document`
   - Requires authenticated session cookie.
   - JSON body:
     - `workspaceId` (optional, defaults to `default`)
+    - `ownerUserId` (optional): target owner account to write into for shared collaboration scope
+    - `scopeRootBoardId` (optional): required for scoped collaboration writes; identifies writable subtree root
     - `baseVersion` (required, non-negative integer)
     - `document` (required JSON object)
   - Uses optimistic concurrency. If `baseVersion` is stale, returns `409` with:
     - `error: "version_conflict"`
     - `current: { workspaceId, version, updatedAt, document }`
+  - Scoped writes enforce authorization and reject out-of-scope writes with `403`.
 
 ### Required environment variables for notes auth
 

@@ -212,6 +212,274 @@ public sealed class NotesDocumentApiTests
     }
 
     [Fact]
+    public async Task GetDocument_WithSharedScope_ReturnsOnlyScopedSubtree()
+    {
+        await using var fixture = await CreateFixtureAsync();
+        var ownerToken = CreateSessionToken(userId: 7001);
+        var collaboratorToken = CreateSessionToken(userId: 7002);
+
+        var ownerSave = await SendPutDocumentAsync(
+            fixture.Client,
+            ownerToken,
+            """
+            {
+              "workspaceId": "default",
+              "baseVersion": 0,
+              "document": {
+                "version": 1,
+                "rootBoard": {
+                  "id": "home",
+                  "items": [
+                    {
+                      "id": "group-company",
+                      "type": "group",
+                      "board": {
+                        "id": "company",
+                        "items": [
+                          { "id": "note-company", "type": "note", "htmlContent": "company-private" }
+                        ],
+                        "connections": []
+                      }
+                    },
+                    {
+                      "id": "group-personal",
+                      "type": "group",
+                      "board": {
+                        "id": "personal",
+                        "items": [
+                          { "id": "note-personal", "type": "note", "htmlContent": "personal-private" }
+                        ],
+                        "connections": []
+                      }
+                    }
+                  ],
+                  "connections": []
+                },
+                "boardPathIds": ["home"],
+                "selectedItemIds": [],
+                "metadata": { "ownerId": "7001", "workspaceId": "default", "updatedAt": "2026-01-01T00:00:00.000Z" }
+              }
+            }
+            """);
+        Assert.Equal(HttpStatusCode.OK, ownerSave.StatusCode);
+
+        fixture.ShareGrantRepository.AddGrant(new NotesShareGrantContext(
+            OwnerUserId: 7001,
+            WorkspaceId: "default",
+            ScopeRootBoardId: "company",
+            PrincipalUserId: 7002,
+            Role: NotesSharingRole.Viewer,
+            InvitationStatus: NotesInvitationStatus.Accepted));
+
+        var getRequest = new HttpRequestMessage(
+            HttpMethod.Get,
+            "/v1/notes/document?workspaceId=default&ownerUserId=7001&boardId=company");
+        getRequest.Headers.Add("Cookie", $"{SessionCookieName}={collaboratorToken}");
+        var getResponse = await fixture.Client.SendAsync(getRequest);
+
+        Assert.Equal(HttpStatusCode.OK, getResponse.StatusCode);
+        var payload = await getResponse.Content.ReadAsStringAsync();
+        using var getJson = JsonDocument.Parse(payload);
+        Assert.Equal("company", getJson.RootElement.GetProperty("document").GetProperty("rootBoard").GetProperty("id").GetString());
+        Assert.Equal("company", getJson.RootElement.GetProperty("scope").GetProperty("boardId").GetString());
+        Assert.Equal("viewer", getJson.RootElement.GetProperty("access").GetProperty("effectiveRole").GetString());
+        Assert.DoesNotContain("personal-private", payload);
+    }
+
+    [Fact]
+    public async Task GetDocument_WithoutGrantToRequestedScope_ReturnsForbidden()
+    {
+        await using var fixture = await CreateFixtureAsync();
+        var ownerToken = CreateSessionToken(userId: 7101);
+        var collaboratorToken = CreateSessionToken(userId: 7102);
+
+        var ownerSave = await SendPutDocumentAsync(
+            fixture.Client,
+            ownerToken,
+            """
+            {
+              "workspaceId": "default",
+              "baseVersion": 0,
+              "document": {
+                "version": 1,
+                "rootBoard": { "id": "home", "items": [], "connections": [] },
+                "boardPathIds": ["home"],
+                "selectedItemIds": [],
+                "metadata": { "ownerId": "7101", "workspaceId": "default", "updatedAt": "2026-01-01T00:00:00.000Z" }
+              }
+            }
+            """);
+        Assert.Equal(HttpStatusCode.OK, ownerSave.StatusCode);
+
+        var getRequest = new HttpRequestMessage(
+            HttpMethod.Get,
+            "/v1/notes/document?workspaceId=default&ownerUserId=7101&boardId=home");
+        getRequest.Headers.Add("Cookie", $"{SessionCookieName}={collaboratorToken}");
+        var getResponse = await fixture.Client.SendAsync(getRequest);
+
+        Assert.Equal(HttpStatusCode.Forbidden, getResponse.StatusCode);
+    }
+
+    [Fact]
+    public async Task PutDocument_WithScopedEditorGrant_OnlyMutatesAuthorizedSubtree()
+    {
+        await using var fixture = await CreateFixtureAsync();
+        var ownerToken = CreateSessionToken(userId: 7201);
+        var collaboratorToken = CreateSessionToken(userId: 7202);
+
+        var ownerSave = await SendPutDocumentAsync(
+            fixture.Client,
+            ownerToken,
+            """
+            {
+              "workspaceId": "default",
+              "baseVersion": 0,
+              "document": {
+                "version": 1,
+                "rootBoard": {
+                  "id": "home",
+                  "items": [
+                    {
+                      "id": "group-company",
+                      "type": "group",
+                      "board": {
+                        "id": "company",
+                        "items": [
+                          { "id": "note-company", "type": "note", "htmlContent": "company-v1" }
+                        ],
+                        "connections": []
+                      }
+                    },
+                    {
+                      "id": "group-personal",
+                      "type": "group",
+                      "board": {
+                        "id": "personal",
+                        "items": [
+                          { "id": "note-personal", "type": "note", "htmlContent": "personal-v1" }
+                        ],
+                        "connections": []
+                      }
+                    }
+                  ],
+                  "connections": []
+                },
+                "boardPathIds": ["home"],
+                "selectedItemIds": [],
+                "metadata": { "ownerId": "7201", "workspaceId": "default", "updatedAt": "2026-01-01T00:00:00.000Z" }
+              }
+            }
+            """);
+        Assert.Equal(HttpStatusCode.OK, ownerSave.StatusCode);
+
+        fixture.ShareGrantRepository.AddGrant(new NotesShareGrantContext(
+            OwnerUserId: 7201,
+            WorkspaceId: "default",
+            ScopeRootBoardId: "company",
+            PrincipalUserId: 7202,
+            Role: NotesSharingRole.Editor,
+            InvitationStatus: NotesInvitationStatus.Accepted));
+
+        var collaboratorWrite = await SendPutDocumentAsync(
+            fixture.Client,
+            collaboratorToken,
+            """
+            {
+              "workspaceId": "default",
+              "ownerUserId": 7201,
+              "scopeRootBoardId": "company",
+              "baseVersion": 1,
+              "document": {
+                "version": 1,
+                "rootBoard": {
+                  "id": "company",
+                  "items": [
+                    { "id": "note-company", "type": "note", "htmlContent": "company-v2" }
+                  ],
+                  "connections": []
+                },
+                "boardPathIds": ["company"],
+                "selectedItemIds": [],
+                "metadata": { "ownerId": "7201", "workspaceId": "default", "updatedAt": "2026-01-01T00:00:01.000Z" }
+              }
+            }
+            """);
+
+        Assert.Equal(HttpStatusCode.OK, collaboratorWrite.StatusCode);
+        using (var writeJson = JsonDocument.Parse(await collaboratorWrite.Content.ReadAsStringAsync()))
+        {
+            Assert.Equal("company", writeJson.RootElement.GetProperty("document").GetProperty("rootBoard").GetProperty("id").GetString());
+            Assert.Equal("editor", writeJson.RootElement.GetProperty("access").GetProperty("effectiveRole").GetString());
+        }
+
+        var ownerGetRequest = new HttpRequestMessage(HttpMethod.Get, "/v1/notes/document?workspaceId=default");
+        ownerGetRequest.Headers.Add("Cookie", $"{SessionCookieName}={ownerToken}");
+        var ownerGetResponse = await fixture.Client.SendAsync(ownerGetRequest);
+
+        Assert.Equal(HttpStatusCode.OK, ownerGetResponse.StatusCode);
+        var ownerPayload = await ownerGetResponse.Content.ReadAsStringAsync();
+        Assert.Contains("company-v2", ownerPayload);
+        Assert.Contains("personal-v1", ownerPayload);
+    }
+
+    [Fact]
+    public async Task PutDocument_OutsideGrantedScope_ReturnsForbidden()
+    {
+        await using var fixture = await CreateFixtureAsync();
+        var ownerToken = CreateSessionToken(userId: 7301);
+        var collaboratorToken = CreateSessionToken(userId: 7302);
+
+        var ownerSave = await SendPutDocumentAsync(
+            fixture.Client,
+            ownerToken,
+            """
+            {
+              "workspaceId": "default",
+              "baseVersion": 0,
+              "document": {
+                "version": 1,
+                "rootBoard": {
+                  "id": "home",
+                  "items": [
+                    {
+                      "id": "group-company",
+                      "type": "group",
+                      "board": { "id": "company", "items": [], "connections": [] }
+                    }
+                  ],
+                  "connections": []
+                },
+                "boardPathIds": ["home"],
+                "selectedItemIds": [],
+                "metadata": { "ownerId": "7301", "workspaceId": "default", "updatedAt": "2026-01-01T00:00:00.000Z" }
+              }
+            }
+            """);
+        Assert.Equal(HttpStatusCode.OK, ownerSave.StatusCode);
+
+        var collaboratorWrite = await SendPutDocumentAsync(
+            fixture.Client,
+            collaboratorToken,
+            """
+            {
+              "workspaceId": "default",
+              "ownerUserId": 7301,
+              "scopeRootBoardId": "company",
+              "baseVersion": 1,
+              "document": {
+                "version": 1,
+                "rootBoard": { "id": "company", "items": [], "connections": [] },
+                "boardPathIds": ["company"],
+                "selectedItemIds": [],
+                "metadata": { "ownerId": "7301", "workspaceId": "default", "updatedAt": "2026-01-01T00:00:01.000Z" }
+              }
+            }
+            """);
+
+        Assert.Equal(HttpStatusCode.Forbidden, collaboratorWrite.StatusCode);
+    }
+
+    [Fact]
     public async Task PutDocument_WithStaleBaseVersion_ReturnsConflictWithCurrentSnapshot()
     {
         await using var fixture = await CreateFixtureAsync();
@@ -313,6 +581,8 @@ public sealed class NotesDocumentApiTests
     {
         var builder = WebApplication.CreateBuilder();
         builder.WebHost.UseTestServer();
+        var inMemoryNotesRepository = new InMemoryNotesDocumentRepository();
+        var inMemoryShareGrantRepository = new InMemoryNotesShareGrantRepository();
         builder.Services.AddCors(options =>
         {
             options.AddPolicy(NotesDocumentApi.NotesCorsPolicyName, policy =>
@@ -325,15 +595,17 @@ public sealed class NotesDocumentApiTests
         });
         builder.Services.AddSingleton<ISessionCookieAuthenticator>(
             new SessionCookieAuthenticator(new SessionCookieAuthOptions(SessionCookieName, SessionSecret)));
-        builder.Services.AddSingleton<INotesDocumentRepository, InMemoryNotesDocumentRepository>();
+        builder.Services.AddSingleton<INotesDocumentRepository>(inMemoryNotesRepository);
         builder.Services.AddSingleton<INotesDocumentService, NotesDocumentService>();
+        builder.Services.AddSingleton<INotesShareGrantRepository>(inMemoryShareGrantRepository);
+        builder.Services.AddSingleton<INotesAuthorizationResolver, NotesAuthorizationResolver>();
 
         var app = builder.Build();
         app.UseCors();
         NotesDocumentApi.Configure(app);
         await app.StartAsync();
 
-        return new TestFixture(app, app.GetTestClient());
+        return new TestFixture(app, app.GetTestClient(), inMemoryShareGrantRepository);
     }
 
     private static string CreateSessionToken(long userId)
@@ -367,14 +639,19 @@ public sealed class NotesDocumentApiTests
 
     private sealed class TestFixture : IAsyncDisposable
     {
-        public TestFixture(WebApplication app, HttpClient client)
+        public TestFixture(
+            WebApplication app,
+            HttpClient client,
+            InMemoryNotesShareGrantRepository shareGrantRepository)
         {
             App = app;
             Client = client;
+            ShareGrantRepository = shareGrantRepository;
         }
 
         public WebApplication App { get; }
         public HttpClient Client { get; }
+        public InMemoryNotesShareGrantRepository ShareGrantRepository { get; }
 
         public async ValueTask DisposeAsync()
         {
@@ -451,6 +728,39 @@ public sealed class NotesDocumentApiTests
                 };
                 _documents[key] = updated;
                 return Task.FromResult<NotesDocumentSnapshot?>(updated);
+            }
+        }
+    }
+
+    private sealed class InMemoryNotesShareGrantRepository : INotesShareGrantRepository
+    {
+        private readonly object _lock = new();
+        private readonly List<NotesShareGrantContext> _grants = [];
+
+        public Task<IReadOnlyList<NotesShareGrantContext>> ListForPrincipalAsync(
+            long ownerUserId,
+            string workspaceId,
+            long principalUserId,
+            CancellationToken cancellationToken)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            lock (_lock)
+            {
+                var matching = _grants
+                    .Where(grant =>
+                        grant.OwnerUserId == ownerUserId &&
+                        string.Equals(grant.WorkspaceId, workspaceId, StringComparison.Ordinal) &&
+                        grant.PrincipalUserId == principalUserId)
+                    .ToArray();
+                return Task.FromResult<IReadOnlyList<NotesShareGrantContext>>(matching);
+            }
+        }
+
+        public void AddGrant(NotesShareGrantContext grant)
+        {
+            lock (_lock)
+            {
+                _grants.Add(grant);
             }
         }
     }
