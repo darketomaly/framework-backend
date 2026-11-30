@@ -6,6 +6,10 @@ The backend now exposes account-scoped notes document persistence for `notes.dar
 
 ### Endpoints
 
+- `GET /v1/auth/session`
+  - Requires no request body.
+  - Returns `{ authenticated: false }` when no/invalid/expired cookie exists.
+  - Returns `{ authenticated: true, user }` when the shared session cookie is valid.
 - `GET /v1/notes/document?workspaceId=default`
   - Requires authenticated session cookie.
   - Returns either the current document snapshot or an empty payload when no cloud document exists yet.
@@ -22,6 +26,8 @@ The backend now exposes account-scoped notes document persistence for `notes.dar
 ### Required environment variables for notes auth
 
 - `AUTH_SESSION_SECRET` (must match `framework-site`, minimum 32 characters)
+
+The backend verifies the shared `darketomaly_session` cookie locally (no per-request auth introspection call).
 
 Optional:
 

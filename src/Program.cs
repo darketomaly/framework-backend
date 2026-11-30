@@ -51,6 +51,7 @@ public class Program
         ContactEmail.Configure(app);
         WordGenerator.Configure(app);
         WtTextGenerator.Configure(app);
+        SessionAuthApi.Configure(app);
         NotesDocumentApi.Configure(app);
 
         app.Run();
