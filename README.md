@@ -4,6 +4,16 @@
 
 The backend now exposes account-scoped notes document persistence for `notes.darketomaly.com`.
 
+### Sharing contract foundation (pre-UX)
+
+- Added typed sharing contract definitions at `src/Notes/NotesSharingContracts.cs`.
+- Contracts define the wire shapes for:
+  - hierarchical share scopes (`scopeRootBoardId` with descendant inheritance),
+  - effective access payloads (`canRead`/`canEdit`, effective role, owner flag),
+  - invitation payloads and lifecycle statuses (`pending`, `accepted`, `revoked`, `expired`),
+  - optimistic-concurrency conflict envelopes (`error: "version_conflict"` + `current` snapshot).
+- This stage does not change runtime notes endpoint behavior yet; it prepares a shared contract surface for upcoming invite/access enforcement work.
+
 ### Endpoints
 
 - `GET /v1/auth/session`

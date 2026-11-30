@@ -1,0 +1,153 @@
+using System.Text.Json.Serialization;
+using System.Text.RegularExpressions;
+
+namespace framework_backend;
+
+public static class NotesSharingRole
+{
+    public const string Viewer = "viewer";
+    public const string Editor = "editor";
+}
+
+public static class NotesInvitationStatus
+{
+    public const string Pending = "pending";
+    public const string Accepted = "accepted";
+    public const string Revoked = "revoked";
+    public const string Expired = "expired";
+}
+
+public static class NotesSharingContracts
+{
+    private static readonly Regex ScopeRootBoardIdPattern = new(
+        "^[a-zA-Z0-9._-]{1,128}$",
+        RegexOptions.Compiled | RegexOptions.CultureInvariant);
+
+    public static readonly string[] SharingRoles =
+    [
+        NotesSharingRole.Viewer,
+        NotesSharingRole.Editor
+    ];
+
+    public static readonly string[] InvitationStatuses =
+    [
+        NotesInvitationStatus.Pending,
+        NotesInvitationStatus.Accepted,
+        NotesInvitationStatus.Revoked,
+        NotesInvitationStatus.Expired
+    ];
+
+    public static bool TryNormalizeScopeRootBoardId(
+        string? rawScopeRootBoardId,
+        out string scopeRootBoardId,
+        out string errorMessage)
+    {
+        scopeRootBoardId = string.Empty;
+        errorMessage = string.Empty;
+
+        if (string.IsNullOrWhiteSpace(rawScopeRootBoardId))
+        {
+            errorMessage = "scopeRootBoardId is required.";
+            return false;
+        }
+
+        var normalized = rawScopeRootBoardId.Trim();
+        if (!ScopeRootBoardIdPattern.IsMatch(normalized))
+        {
+            errorMessage =
+                "scopeRootBoardId must be 1-128 characters and contain only letters, numbers, dots, underscores, or hyphens.";
+            return false;
+        }
+
+        scopeRootBoardId = normalized;
+        return true;
+    }
+
+    public static bool TryNormalizeSharingRole(
+        string? rawRole,
+        out string role,
+        out string errorMessage)
+    {
+        role = string.Empty;
+        errorMessage = string.Empty;
+        var normalized = NormalizeLowerInvariant(rawRole);
+        if (normalized is NotesSharingRole.Viewer or NotesSharingRole.Editor)
+        {
+            role = normalized;
+            return true;
+        }
+
+        errorMessage = "role must be one of: viewer, editor.";
+        return false;
+    }
+
+    public static bool TryNormalizeInvitationStatus(
+        string? rawStatus,
+        out string status,
+        out string errorMessage)
+    {
+        status = string.Empty;
+        errorMessage = string.Empty;
+        var normalized = NormalizeLowerInvariant(rawStatus);
+        if (normalized is
+            NotesInvitationStatus.Pending or
+            NotesInvitationStatus.Accepted or
+            NotesInvitationStatus.Revoked or
+            NotesInvitationStatus.Expired)
+        {
+            status = normalized;
+            return true;
+        }
+
+        errorMessage = "status must be one of: pending, accepted, revoked, expired.";
+        return false;
+    }
+
+    private static string NormalizeLowerInvariant(string? value) =>
+        string.IsNullOrWhiteSpace(value)
+            ? string.Empty
+            : value.Trim().ToLowerInvariant();
+}
+
+public sealed record NotesShareScopeDto(
+    [property: JsonPropertyName("workspaceId")] string WorkspaceId,
+    [property: JsonPropertyName("scopeRootBoardId")] string ScopeRootBoardId,
+    [property: JsonPropertyName("includesDescendants")] bool IncludesDescendants = true);
+
+public sealed record NotesEffectiveAccessDto(
+    [property: JsonPropertyName("workspaceId")] string WorkspaceId,
+    [property: JsonPropertyName("isWorkspaceOwner")] bool IsWorkspaceOwner,
+    [property: JsonPropertyName("effectiveRole")] string? EffectiveRole,
+    [property: JsonPropertyName("canRead")] bool CanRead,
+    [property: JsonPropertyName("canEdit")] bool CanEdit,
+    [property: JsonPropertyName("effectiveScopes")] IReadOnlyList<NotesShareScopeDto> EffectiveScopes);
+
+public sealed record CreateNotesInvitationRequestDto(
+    [property: JsonPropertyName("workspaceId")] string WorkspaceId,
+    [property: JsonPropertyName("scopeRootBoardId")] string ScopeRootBoardId,
+    [property: JsonPropertyName("role")] string Role,
+    [property: JsonPropertyName("inviteeUserId")] long? InviteeUserId,
+    [property: JsonPropertyName("inviteeEmail")] string? InviteeEmail);
+
+public sealed record NotesInvitationDto(
+    [property: JsonPropertyName("invitationId")] string InvitationId,
+    [property: JsonPropertyName("workspaceId")] string WorkspaceId,
+    [property: JsonPropertyName("scopeRootBoardId")] string ScopeRootBoardId,
+    [property: JsonPropertyName("role")] string Role,
+    [property: JsonPropertyName("status")] string Status,
+    [property: JsonPropertyName("inviterUserId")] long InviterUserId,
+    [property: JsonPropertyName("inviteeUserId")] long? InviteeUserId,
+    [property: JsonPropertyName("inviteeEmail")] string? InviteeEmail,
+    [property: JsonPropertyName("createdAt")] DateTimeOffset CreatedAt,
+    [property: JsonPropertyName("respondedAt")] DateTimeOffset? RespondedAt,
+    [property: JsonPropertyName("expiresAt")] DateTimeOffset? ExpiresAt);
+
+public sealed record NotesDocumentVersionConflictCurrentDto(
+    [property: JsonPropertyName("workspaceId")] string WorkspaceId,
+    [property: JsonPropertyName("version")] long Version,
+    [property: JsonPropertyName("updatedAt")] string? UpdatedAt,
+    [property: JsonPropertyName("document")] object? Document);
+
+public sealed record NotesDocumentVersionConflictResponseDto(
+    [property: JsonPropertyName("error")] string Error,
+    [property: JsonPropertyName("current")] NotesDocumentVersionConflictCurrentDto Current);
