@@ -55,6 +55,11 @@ Credentialed CORS for notes document endpoints is restricted to:
 Apply the SQL migration file:
 
 - `src/Database/Migrations/20261130_notes_documents.sql`
+- `src/Database/Migrations/20261201_notes_sharing_foundation.sql`
+
+Rollback script for the sharing foundation migration:
+
+- `src/Database/Migrations/20261201_notes_sharing_foundation.rollback.sql`
 
 ## Production rollout checklist (framework-site + framework-backend + notes)
 
@@ -69,12 +74,13 @@ Apply the SQL migration file:
 ### Migration and deploy order
 
 1. Apply `src/Database/Migrations/20261130_notes_documents.sql`.
-2. Deploy this backend and validate:
+2. Apply `src/Database/Migrations/20261201_notes_sharing_foundation.sql`.
+3. Deploy this backend and validate:
    - `GET /v1/auth/session`
    - `GET /v1/notes/document?workspaceId=default`
    - `PUT /v1/notes/document`
-3. Deploy `framework-site` with matching `AUTH_SESSION_SECRET`.
-4. Deploy `notes`.
+4. Deploy `framework-site` with matching `AUTH_SESSION_SECRET`.
+5. Deploy `notes`.
 
 ### Manual smoke test script
 
