@@ -209,7 +209,7 @@ public static class NotesDocumentApi
                     boardId = effectiveBoardId,
                     ancestryBoardIds
                 },
-                access = ToAccessDto(
+                access = NotesEffectiveAccessMapper.ToAccessDto(
                     workspaceId,
                     accessDecision,
                     isWorkspaceOwner: targetOwnerUserId == authResult.User.Id)
@@ -612,7 +612,7 @@ public static class NotesDocumentApi
                 boardId = scopeRootBoardId,
                 ancestryBoardIds
             },
-            access = ToAccessDto(
+            access = NotesEffectiveAccessMapper.ToAccessDto(
                 workspaceId,
                 accessDecision,
                 isWorkspaceOwner)
@@ -692,32 +692,13 @@ public static class NotesDocumentApi
                         boardId = scopeRootBoardId,
                         ancestryBoardIds
                     },
-                    access = ToAccessDto(
+                    access = NotesEffectiveAccessMapper.ToAccessDto(
                         workspaceId,
                         accessDecision,
                         isWorkspaceOwner)
                 }
             },
             statusCode: StatusCodes.Status409Conflict);
-    }
-
-    private static NotesEffectiveAccessDto ToAccessDto(
-        string workspaceId,
-        NotesAccessDecision decision,
-        bool isWorkspaceOwner)
-    {
-        return new NotesEffectiveAccessDto(
-            WorkspaceId: workspaceId,
-            IsWorkspaceOwner: isWorkspaceOwner,
-            EffectiveRole: decision.EffectiveRole,
-            CanRead: decision.CanRead,
-            CanEdit: decision.CanEdit,
-            EffectiveScopes: decision.EffectiveBoardScopeIds
-                .Select(scopeRootBoardId => new NotesShareScopeDto(
-                    WorkspaceId: workspaceId,
-                    ScopeRootBoardId: scopeRootBoardId,
-                    IncludesDescendants: true))
-                .ToArray());
     }
 
     private static bool TryResolveTargetOwnerUserId(

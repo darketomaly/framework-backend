@@ -55,6 +55,7 @@ public class Program
         WtTextGenerator.Configure(app);
         SessionAuthApi.Configure(app);
         NotesDocumentApi.Configure(app);
+        NotesRealtimeSessionApi.Configure(app);
 
         app.Run();
     }

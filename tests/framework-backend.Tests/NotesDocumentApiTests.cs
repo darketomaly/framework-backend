@@ -550,6 +550,196 @@ public sealed class NotesDocumentApiTests
     }
 
     [Fact]
+    public async Task GetRealtimeSession_AsOwnerWithoutBoardId_ResolvesRootScope()
+    {
+        await using var fixture = await CreateFixtureAsync();
+        var ownerToken = CreateSessionToken(userId: 8101);
+
+        var ownerSave = await SendPutDocumentAsync(
+            fixture.Client,
+            ownerToken,
+            """
+            {
+              "workspaceId": "default",
+              "baseVersion": 0,
+              "document": {
+                "version": 1,
+                "rootBoard": {
+                  "id": "home",
+                  "items": [
+                    {
+                      "id": "group-company",
+                      "type": "group",
+                      "board": { "id": "company", "items": [], "connections": [] }
+                    }
+                  ],
+                  "connections": []
+                },
+                "boardPathIds": ["home"],
+                "selectedItemIds": [],
+                "metadata": { "ownerId": "8101", "workspaceId": "default", "updatedAt": "2026-01-01T00:00:00.000Z" }
+              }
+            }
+            """);
+        Assert.Equal(HttpStatusCode.OK, ownerSave.StatusCode);
+
+        var request = new HttpRequestMessage(HttpMethod.Get, "/v1/notes/realtime/session?workspaceId=default");
+        request.Headers.Add("Cookie", $"{SessionCookieName}={ownerToken}");
+        var response = await fixture.Client.SendAsync(request);
+
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        using var json = JsonDocument.Parse(await response.Content.ReadAsStringAsync());
+        Assert.Equal("home", json.RootElement.GetProperty("scope").GetProperty("boardId").GetString());
+        Assert.Equal("editor", json.RootElement.GetProperty("access").GetProperty("effectiveRole").GetString());
+        Assert.True(json.RootElement.GetProperty("access").GetProperty("canEdit").GetBoolean());
+        Assert.Equal("notes-realtime.v1", json.RootElement.GetProperty("realtime").GetProperty("protocolVersion").GetString());
+        Assert.True(json.RootElement.GetProperty("realtime").GetProperty("capabilities").GetProperty("cursorPresence").GetBoolean());
+        Assert.False(json.RootElement.GetProperty("realtime").GetProperty("capabilities").GetProperty("realtimeDocumentOps").GetBoolean());
+    }
+
+    [Fact]
+    public async Task GetRealtimeSession_WithoutInitializedDocument_ReturnsConflict()
+    {
+        await using var fixture = await CreateFixtureAsync();
+        var ownerToken = CreateSessionToken(userId: 8150);
+
+        var request = new HttpRequestMessage(HttpMethod.Get, "/v1/notes/realtime/session?workspaceId=default");
+        request.Headers.Add("Cookie", $"{SessionCookieName}={ownerToken}");
+        var response = await fixture.Client.SendAsync(request);
+
+        Assert.Equal(HttpStatusCode.Conflict, response.StatusCode);
+        using var json = JsonDocument.Parse(await response.Content.ReadAsStringAsync());
+        Assert.Equal("document_not_initialized", json.RootElement.GetProperty("error").GetString());
+    }
+
+    [Fact]
+    public async Task GetRealtimeSession_WithSharedViewerScope_ReturnsReadOnlyScopedSession()
+    {
+        await using var fixture = await CreateFixtureAsync();
+        var ownerToken = CreateSessionToken(userId: 8201);
+        var collaboratorToken = CreateSessionToken(userId: 8202);
+
+        var ownerSave = await SendPutDocumentAsync(
+            fixture.Client,
+            ownerToken,
+            """
+            {
+              "workspaceId": "default",
+              "baseVersion": 0,
+              "document": {
+                "version": 1,
+                "rootBoard": {
+                  "id": "home",
+                  "items": [
+                    {
+                      "id": "group-company",
+                      "type": "group",
+                      "board": { "id": "company", "items": [], "connections": [] }
+                    }
+                  ],
+                  "connections": []
+                },
+                "boardPathIds": ["home"],
+                "selectedItemIds": [],
+                "metadata": { "ownerId": "8201", "workspaceId": "default", "updatedAt": "2026-01-01T00:00:00.000Z" }
+              }
+            }
+            """);
+        Assert.Equal(HttpStatusCode.OK, ownerSave.StatusCode);
+
+        fixture.ShareGrantRepository.AddGrant(new NotesShareGrantContext(
+            OwnerUserId: 8201,
+            WorkspaceId: "default",
+            ScopeRootBoardId: "company",
+            PrincipalUserId: 8202,
+            Role: NotesSharingRole.Viewer,
+            InvitationStatus: NotesInvitationStatus.Accepted));
+
+        var request = new HttpRequestMessage(
+            HttpMethod.Get,
+            "/v1/notes/realtime/session?workspaceId=default&ownerUserId=8201&boardId=company");
+        request.Headers.Add("Cookie", $"{SessionCookieName}={collaboratorToken}");
+        var response = await fixture.Client.SendAsync(request);
+
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        using var json = JsonDocument.Parse(await response.Content.ReadAsStringAsync());
+        Assert.Equal("company", json.RootElement.GetProperty("scope").GetProperty("boardId").GetString());
+        Assert.Equal("viewer", json.RootElement.GetProperty("access").GetProperty("effectiveRole").GetString());
+        Assert.False(json.RootElement.GetProperty("access").GetProperty("canEdit").GetBoolean());
+        Assert.Equal((long)8202, json.RootElement.GetProperty("realtime").GetProperty("actorUserId").GetInt64());
+    }
+
+    [Fact]
+    public async Task GetRealtimeSession_SharingRequestWithoutBoardScope_ReturnsBadRequest()
+    {
+        await using var fixture = await CreateFixtureAsync();
+        var ownerToken = CreateSessionToken(userId: 8301);
+        var collaboratorToken = CreateSessionToken(userId: 8302);
+
+        var ownerSave = await SendPutDocumentAsync(
+            fixture.Client,
+            ownerToken,
+            """
+            {
+              "workspaceId": "default",
+              "baseVersion": 0,
+              "document": {
+                "version": 1,
+                "rootBoard": { "id": "home", "items": [], "connections": [] },
+                "boardPathIds": ["home"],
+                "selectedItemIds": [],
+                "metadata": { "ownerId": "8301", "workspaceId": "default", "updatedAt": "2026-01-01T00:00:00.000Z" }
+              }
+            }
+            """);
+        Assert.Equal(HttpStatusCode.OK, ownerSave.StatusCode);
+
+        var request = new HttpRequestMessage(
+            HttpMethod.Get,
+            "/v1/notes/realtime/session?workspaceId=default&ownerUserId=8301");
+        request.Headers.Add("Cookie", $"{SessionCookieName}={collaboratorToken}");
+        var response = await fixture.Client.SendAsync(request);
+
+        Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
+        using var json = JsonDocument.Parse(await response.Content.ReadAsStringAsync());
+        Assert.Equal("invalid_board_id", json.RootElement.GetProperty("error").GetString());
+    }
+
+    [Fact]
+    public async Task GetRealtimeSession_WithoutScopeGrant_ReturnsForbidden()
+    {
+        await using var fixture = await CreateFixtureAsync();
+        var ownerToken = CreateSessionToken(userId: 8401);
+        var collaboratorToken = CreateSessionToken(userId: 8402);
+
+        var ownerSave = await SendPutDocumentAsync(
+            fixture.Client,
+            ownerToken,
+            """
+            {
+              "workspaceId": "default",
+              "baseVersion": 0,
+              "document": {
+                "version": 1,
+                "rootBoard": { "id": "home", "items": [], "connections": [] },
+                "boardPathIds": ["home"],
+                "selectedItemIds": [],
+                "metadata": { "ownerId": "8401", "workspaceId": "default", "updatedAt": "2026-01-01T00:00:00.000Z" }
+              }
+            }
+            """);
+        Assert.Equal(HttpStatusCode.OK, ownerSave.StatusCode);
+
+        var request = new HttpRequestMessage(
+            HttpMethod.Get,
+            "/v1/notes/realtime/session?workspaceId=default&ownerUserId=8401&boardId=home");
+        request.Headers.Add("Cookie", $"{SessionCookieName}={collaboratorToken}");
+        var response = await fixture.Client.SendAsync(request);
+
+        Assert.Equal(HttpStatusCode.Forbidden, response.StatusCode);
+    }
+
+    [Fact]
     public async Task CorsPreflight_ForAllowedOrigin_ReturnsCredentialedCorsHeaders()
     {
         await using var fixture = await CreateFixtureAsync();
@@ -603,6 +793,7 @@ public sealed class NotesDocumentApiTests
         var app = builder.Build();
         app.UseCors();
         NotesDocumentApi.Configure(app);
+        NotesRealtimeSessionApi.Configure(app);
         await app.StartAsync();
 
         return new TestFixture(app, app.GetTestClient(), inMemoryShareGrantRepository);

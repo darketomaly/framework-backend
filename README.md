@@ -19,6 +19,7 @@ The backend now exposes account-scoped notes document persistence for `notes.dar
   - overlapping grants choose strongest role (`editor` over `viewer`),
   - revoked/non-accepted grants are ignored.
 - Runtime notes endpoints now support scoped collaboration read/write enforcement when `ownerUserId`/scope parameters are used, while preserving existing owner full-document flows.
+- Realtime protocol foundation now includes authenticated session negotiation at `GET /v1/notes/realtime/session` with owner/scope authorization and typed capability metadata (transport wiring still pending).
 
 ### Endpoints
 
@@ -45,6 +46,13 @@ The backend now exposes account-scoped notes document persistence for `notes.dar
     - `error: "version_conflict"`
     - `current: { workspaceId, version, updatedAt, document }`
   - Scoped writes enforce authorization and reject out-of-scope writes with `403`.
+- `GET /v1/notes/realtime/session?workspaceId=default`
+  - Requires authenticated session cookie.
+  - Returns a typed realtime session envelope (`realtime.protocolVersion`, session metadata, and capability flags) for future cursor/caret presence transport.
+  - Optional scope query parameters:
+    - `ownerUserId` (optional): target owner account for shared collaboration sessions.
+    - `boardId` (optional for owner, required for shared sessions): scope root board id used for access enforcement.
+  - Enforces hierarchical read access using the same scoped authorization resolver as document endpoints.
 
 ### Required environment variables for notes auth
 
@@ -92,6 +100,7 @@ Rollback script for the sharing foundation migration:
    - `GET /v1/auth/session`
    - `GET /v1/notes/document?workspaceId=default`
    - `PUT /v1/notes/document`
+   - `GET /v1/notes/realtime/session?workspaceId=default`
 4. Deploy `framework-site` with matching `AUTH_SESSION_SECRET`.
 5. Deploy `notes`.
 
