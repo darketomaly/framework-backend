@@ -1,4 +1,5 @@
 using System.Net.Http.Headers;
+using System.Net.Http.Json;
 using System.Text.Json;
 using Discord;
 using Discord.WebSocket;
@@ -11,6 +12,9 @@ public static class DiscordMessageApi
 
     public static void Configure(WebApplication app, DiscordSocketClient client)
     {
+        app.MapPost("/discord/profile", (Delegate)((HttpContext context) => HandleUpdateBotProfile(context, client))).RequireCors("Website");
+        app.MapPost("/api/discord/profile", (Delegate)((HttpContext context) => HandleUpdateBotProfile(context, client))).RequireCors("Website");
+
         // Support both /discord/send and /api/discord/send with multipart/form-data or JSON
         app.MapPost("/discord/send", (Delegate)((HttpContext context) => HandleSendMessage(context, client))).RequireCors("Website");
         app.MapPost("/api/discord/send", (Delegate)((HttpContext context) => HandleSendMessage(context, client))).RequireCors("Website");
@@ -344,6 +348,136 @@ public static class DiscordMessageApi
             Console.WriteLine($"[DiscordMessageApi] Failed to edit message {messageId} in channel {channelId}: {ex}");
             return Results.Json(new { error = ex.Message }, statusCode: 500);
         }
+    }
+
+    private static async Task<IResult> HandleUpdateBotProfile(HttpContext context, DiscordSocketClient client)
+    {
+        if (!context.Request.HasFormContentType)
+        {
+            return Results.BadRequest(new { error = "multipart/form-data is required." });
+        }
+
+        var form = await context.Request.ReadFormAsync();
+        var serverIdStr = form["serverId"].ToString();
+        var nickname = form["nickname"].ToString();
+        var avatarFile = form.Files.GetFile("file") ?? form.Files.GetFile("avatar") ?? form.Files.FirstOrDefault();
+
+        if (string.IsNullOrWhiteSpace(serverIdStr) || !ulong.TryParse(serverIdStr, out var serverId))
+        {
+            return Results.BadRequest(new { error = "Valid serverId is required." });
+        }
+
+        if (string.IsNullOrWhiteSpace(nickname))
+        {
+            return Results.BadRequest(new { error = "Bot nickname is required." });
+        }
+
+        if (avatarFile == null || avatarFile.Length == 0)
+        {
+            return Results.BadRequest(new { error = "Bot profile image file is required." });
+        }
+
+        if (avatarFile.Length > 8 * 1024 * 1024)
+        {
+            return Results.BadRequest(new { error = "Image file is too large. Maximum allowed size is 8 MB." });
+        }
+
+        var contentType = ResolveImageContentType(avatarFile);
+        if (contentType == null)
+        {
+            return Results.BadRequest(new { error = "Only image files are supported for bot profile updates." });
+        }
+
+        var authHeader = context.Request.Headers.Authorization.ToString();
+        if (string.IsNullOrWhiteSpace(authHeader) || !authHeader.StartsWith("Bearer ", StringComparison.OrdinalIgnoreCase))
+        {
+            return Results.Json(new { error = "Authorization required. Please log in with Discord." }, statusCode: 401);
+        }
+
+        var token = authHeader.Substring("Bearer ".Length).Trim();
+        var targetGuild = client.GetGuild(serverId);
+        if (targetGuild == null)
+        {
+            return Results.NotFound(new { error = "Server not found or bot does not have access to it." });
+        }
+
+        var authResult = await ValidateUserAdminAsync(token, targetGuild);
+        if (authResult != null)
+        {
+            return authResult;
+        }
+
+        var botToken = Environment.GetEnvironmentVariable("DISCORD_BOT_TOKEN")?.Trim();
+        if (string.IsNullOrWhiteSpace(botToken))
+        {
+            return Results.Json(new { error = "Bot token is not configured on the backend." }, statusCode: 500);
+        }
+
+        string avatarData;
+        await using (var stream = avatarFile.OpenReadStream())
+        await using (var memoryStream = new MemoryStream())
+        {
+            await stream.CopyToAsync(memoryStream);
+            avatarData = $"data:{contentType};base64,{Convert.ToBase64String(memoryStream.ToArray())}";
+        }
+
+        try
+        {
+            using var request = new HttpRequestMessage(HttpMethod.Patch, $"https://discord.com/api/v10/guilds/{targetGuild.Id}/members/@me")
+            {
+                Content = JsonContent.Create(new
+                {
+                    nick = nickname,
+                    avatar = avatarData
+                })
+            };
+            request.Headers.Authorization = new AuthenticationHeaderValue("Bot", botToken);
+
+            using var httpClient = new HttpClient();
+            using var response = await httpClient.SendAsync(request);
+            if (!response.IsSuccessStatusCode)
+            {
+                var responseBody = await response.Content.ReadAsStringAsync();
+                Console.WriteLine($"[DiscordMessageApi] Guild profile update failed in {targetGuild.Id} ({(int)response.StatusCode} {response.ReasonPhrase}). Response: {responseBody}");
+                return Results.Json(new
+                {
+                    error = $"Discord API rejected profile update ({(int)response.StatusCode} {response.ReasonPhrase}).",
+                    details = responseBody
+                }, statusCode: (int)response.StatusCode);
+            }
+
+            Console.WriteLine($"[DiscordMessageApi] Guild profile updated in {targetGuild.Id} with nickname '{nickname}'.");
+            return Results.Ok(new
+            {
+                success = true,
+                guildId = targetGuild.Id.ToString(),
+                nickname
+            });
+        }
+        catch (Exception ex)
+        {
+            Console.WriteLine($"[DiscordMessageApi] Failed to update guild profile in {targetGuild.Id}: {ex}");
+            return Results.Json(new { error = ex.Message }, statusCode: 500);
+        }
+    }
+
+    private static string? ResolveImageContentType(IFormFile file)
+    {
+        if (!string.IsNullOrWhiteSpace(file.ContentType) &&
+            file.ContentType.StartsWith("image/", StringComparison.OrdinalIgnoreCase))
+        {
+            return file.ContentType;
+        }
+
+        return Path.GetExtension(file.FileName).ToLowerInvariant() switch
+        {
+            ".png" => "image/png",
+            ".jpg" => "image/jpeg",
+            ".jpeg" => "image/jpeg",
+            ".gif" => "image/gif",
+            ".webp" => "image/webp",
+            _ => null
+        };
     }
 
     private static async Task<IResult?> ValidateUserAdminAsync(string token, SocketGuild targetGuild)
