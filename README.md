@@ -1,5 +1,14 @@
 # Discord bot
 
+## Guild-specific bot profile on startup
+
+On startup, the bot now applies a guild-specific profile for guild `1577348049251078144`:
+
+- nickname: `Arkms`
+- avatar: `src/Sprites/bot-server-profile-placeholder.png`
+
+This update is scoped to that guild only (it does not change the global bot username/avatar or other guild profiles).
+
 ## Notes cloud sync API
 
 The backend now exposes account-scoped notes document persistence for `notes.darketomaly.com`.
