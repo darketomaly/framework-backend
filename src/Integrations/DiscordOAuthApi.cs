@@ -152,6 +152,12 @@ public static class DiscordOAuthApi
                 if (botGuild == null) continue;
 
                 var botUser = botGuild.CurrentUser;
+                var botDisplayName = botUser?.DisplayName ?? client.CurrentUser?.Username ?? "Bot";
+                var botAvatarUrl =
+                    botUser?.GetGuildAvatarUrl(ImageFormat.Png, 128) ??
+                    botUser?.GetDisplayAvatarUrl(ImageFormat.Png, 128) ??
+                    client.CurrentUser?.GetDisplayAvatarUrl(ImageFormat.Png, 128) ??
+                    "https://cdn.discordapp.com/embed/avatars/0.png";
                 var channels = new List<object>();
 
                 // Rule 3: Bot must have permission to view and send messages in the channel
@@ -176,6 +182,11 @@ public static class DiscordOAuthApi
                         id = botGuild.Id.ToString(),
                         name = botGuild.Name,
                         iconUrl = botGuild.IconUrl,
+                        botProfile = new
+                        {
+                            displayName = botDisplayName,
+                            avatarUrl = botAvatarUrl
+                        },
                         channels = channels
                     });
                 }
