@@ -60,6 +60,30 @@ public sealed class NotesSharingContractsTests
     }
 
     [Fact]
+    public void TryNormalizeGitHubLogin_AcceptsValidAndRejectsConsecutiveHyphens()
+    {
+        var parsedValid = NotesSharingContracts.TryNormalizeGitHubLogin(
+            "  @darketomaly-notes  ",
+            out var login,
+            out var validError);
+
+        Assert.True(parsedValid);
+        Assert.Equal("darketomaly-notes", login);
+        Assert.Equal(string.Empty, validError);
+
+        var parsedInvalid = NotesSharingContracts.TryNormalizeGitHubLogin(
+            "darketomaly--notes",
+            out var invalidLogin,
+            out var invalidError);
+
+        Assert.False(parsedInvalid);
+        Assert.Equal(string.Empty, invalidLogin);
+        Assert.Equal(
+            "inviteeLogin must be a valid GitHub login (1-39 chars, alphanumeric or single hyphens, no leading/trailing/consecutive hyphens).",
+            invalidError);
+    }
+
+    [Fact]
     public void NotesEffectiveAccessDto_SerializesWithExpectedWireShape()
     {
         var payload = new NotesEffectiveAccessDto(
@@ -85,5 +109,35 @@ public sealed class NotesSharingContractsTests
         Assert.False(root.GetProperty("canEdit").GetBoolean());
         Assert.Equal("board-company", root.GetProperty("effectiveScopes")[0].GetProperty("scopeRootBoardId").GetString());
         Assert.True(root.GetProperty("effectiveScopes")[0].GetProperty("includesDescendants").GetBoolean());
+    }
+
+    [Fact]
+    public void NotesShareGrantResponseDto_SerializesWithExpectedWireShape()
+    {
+        var payload = new CreateNotesShareGrantResponseDto(
+            Grant: new NotesShareGrantDto(
+                GrantId: "7",
+                WorkspaceId: "workspace-1",
+                ScopeRootBoardId: "board-company",
+                Role: NotesSharingRole.Editor,
+                PrincipalUserId: 20,
+                PrincipalLogin: "octocat",
+                PrincipalAvatarUrl: "https://avatars.githubusercontent.com/u/20",
+                CreatedAt: DateTimeOffset.Parse("2026-01-02T03:04:05.000Z"),
+                UpdatedAt: DateTimeOffset.Parse("2026-01-02T03:05:05.000Z"),
+                RevokedAt: null));
+
+        using var parsedJson = JsonDocument.Parse(JsonSerializer.Serialize(payload));
+        var grant = parsedJson.RootElement.GetProperty("grant");
+        Assert.Equal("7", grant.GetProperty("grantId").GetString());
+        Assert.Equal("workspace-1", grant.GetProperty("workspaceId").GetString());
+        Assert.Equal("board-company", grant.GetProperty("scopeRootBoardId").GetString());
+        Assert.Equal("editor", grant.GetProperty("role").GetString());
+        Assert.Equal(20, grant.GetProperty("principalUserId").GetInt64());
+        Assert.Equal("octocat", grant.GetProperty("principalLogin").GetString());
+        Assert.Equal("https://avatars.githubusercontent.com/u/20", grant.GetProperty("principalAvatarUrl").GetString());
+        Assert.NotNull(grant.GetProperty("createdAt").GetString());
+        Assert.NotNull(grant.GetProperty("updatedAt").GetString());
+        Assert.Equal(JsonValueKind.Null, grant.GetProperty("revokedAt").ValueKind);
     }
 }
