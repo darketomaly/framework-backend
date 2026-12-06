@@ -944,6 +944,20 @@ public sealed class NotesDocumentApiTests
                         grant.OwnerUserId == ownerUserId &&
                         string.Equals(grant.WorkspaceId, workspaceId, StringComparison.Ordinal) &&
                         grant.PrincipalUserId == principalUserId)
+                    .Concat(_grantRecords
+                        .Where(grant =>
+                            grant.OwnerUserId == ownerUserId &&
+                            string.Equals(grant.WorkspaceId, workspaceId, StringComparison.Ordinal) &&
+                            grant.PrincipalUserId == principalUserId &&
+                            grant.RevokedAt is null)
+                        .Select(grant => new NotesShareGrantContext(
+                            OwnerUserId: grant.OwnerUserId,
+                            WorkspaceId: grant.WorkspaceId,
+                            ScopeRootBoardId: grant.ScopeRootBoardId,
+                            PrincipalUserId: grant.PrincipalUserId,
+                            Role: grant.Role,
+                            RevokedAt: grant.RevokedAt,
+                            InvitationStatus: NotesInvitationStatus.Accepted)))
                     .ToArray();
                 return Task.FromResult<IReadOnlyList<NotesShareGrantContext>>(matching);
             }

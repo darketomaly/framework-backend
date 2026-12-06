@@ -1,8 +1,21 @@
 ALTER TABLE notes_share_invitations
     ADD COLUMN IF NOT EXISTS invitee_login TEXT NULL;
 
-ALTER TABLE notes_share_invitations
-    DROP CONSTRAINT IF EXISTS notes_share_invitations_invitee_user_id_invitee_email_check;
+DO $$
+DECLARE
+    constraint_name TEXT;
+BEGIN
+    FOR constraint_name IN
+        SELECT conname
+        FROM pg_constraint
+        WHERE conrelid = 'notes_share_invitations'::regclass
+          AND contype = 'c'
+          AND conname <> 'notes_share_invitations_target_check'
+          AND pg_get_constraintdef(oid) LIKE '%invitee_user_id IS NOT NULL OR invitee_email IS NOT NULL%'
+    LOOP
+        EXECUTE format('ALTER TABLE notes_share_invitations DROP CONSTRAINT %I', constraint_name);
+    END LOOP;
+END $$;
 
 DO $$
 BEGIN

@@ -58,6 +58,7 @@ public class Program
         NotesDocumentApi.Configure(app);
         NotesRealtimeSessionApi.Configure(app);
         NotesUserSuggestionsApi.Configure(app);
+        NotesShareGrantsApi.Configure(app);
 
         app.Run();
     }

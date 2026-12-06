@@ -74,14 +74,19 @@ The backend now exposes account-scoped notes document persistence for `notes.dar
   - Proxies GitHub public user search for invite autocomplete suggestions.
   - `q` supports GitHub login-style characters (letters, numbers, hyphens), and optional leading `@` is accepted.
   - Returns normalized query and a suggestion list (`userId`, `login`, `avatarUrl`, `profileUrl`).
-- **Contract-frozen for stage 3 (implementation pending):**
-  - `POST /v1/notes/share/grants`
-    - Request shape: `{ workspaceId, scopeRootBoardId, role, inviteeLogin }`
-    - Response shape: `{ grant }` where `grant` includes scope/role/principal profile fields and timestamps.
-  - `GET /v1/notes/share/grants?workspaceId=<id>&boardId=<id>[&ownerUserId=<id>]`
-    - Response shape: `{ workspaceId, ownerUserId, boardId, grants[] }`.
-  - `DELETE /v1/notes/share/grants/{grantId}?workspaceId=<id>[&ownerUserId=<id>]`
-    - Response shape: `{ grant }` (revoked grant snapshot).
+- `POST /v1/notes/share/grants`
+  - Requires authenticated session cookie.
+  - Directly grants access to a GitHub login (no pending acceptance step).
+  - Request shape: `{ workspaceId, scopeRootBoardId, role, inviteeLogin }`.
+  - Response shape: `{ grant }` where `grant` includes scope/role/principal profile fields and timestamps.
+- `GET /v1/notes/share/grants?workspaceId=<id>&boardId=<id>`
+  - Requires authenticated session cookie.
+  - Lists active grants for an owner-managed board scope.
+  - Response shape: `{ workspaceId, ownerUserId, boardId, grants[] }`.
+- `DELETE /v1/notes/share/grants/{grantId}?workspaceId=<id>`
+  - Requires authenticated session cookie.
+  - Revokes an active grant by id (owner-managed only).
+  - Response shape: `{ grant }` (revoked grant snapshot).
 
 ### Required environment variables for notes auth
 
