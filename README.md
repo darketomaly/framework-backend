@@ -13,18 +13,18 @@ This update is scoped to that guild only (it does not change the global bot user
 
 The backend now exposes account-scoped notes document persistence for `notes.darketomaly.com`.
 
-### Sharing contract foundation (pre-UX)
+### Sharing contracts and access enforcement
 
-- Added typed sharing contract definitions at `src/Notes/NotesSharingContracts.cs`.
-- Added authorization resolver primitive at `src/Notes/NotesAuthorizationResolver.cs`.
-- Contracts define the wire shapes for:
+- Includes typed sharing contract definitions at `src/Notes/NotesSharingContracts.cs`.
+- Includes the authorization resolver at `src/Notes/NotesAuthorizationResolver.cs`.
+- Contracts define wire shapes for:
   - hierarchical share scopes (`scopeRootBoardId` with descendant inheritance),
   - effective access payloads (`canRead`/`canEdit`, effective role, owner flag),
   - invitation payloads and lifecycle statuses (`pending`, `accepted`, `revoked`, `expired`),
-  - stage-3 share-grant payloads (create/list/revoke) using GitHub-login invite targets,
+  - share-grant payloads (create/list/revoke) using GitHub-login invite targets,
   - optimistic-concurrency conflict envelopes (`error: "version_conflict"` + `current` snapshot).
-- Contract normalization now includes GitHub-login validation (`inviteeLogin`) aligned with frontend invite parsing rules.
-- Stage-3 data foundation now extends persisted sharing metadata with:
+- Contract normalization includes GitHub-login validation (`inviteeLogin`) aligned with frontend invite parsing rules.
+- Persisted sharing metadata includes:
   - invitation login target support (`invitee_login`),
   - grant principal profile snapshots (`principal_login`, `principal_avatar_url`),
   - grant actor audit fields (`granted_by_user_id`, `revoked_by_user_id`),
