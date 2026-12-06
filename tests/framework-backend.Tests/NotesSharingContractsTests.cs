@@ -34,6 +34,30 @@ public sealed class NotesSharingContractsTests
     }
 
     [Fact]
+    public void TryNormalizeBoardLinkBoardId_TrimsAndRejectsInvalidCharacters()
+    {
+        var parsedValid = NotesSharingContracts.TryNormalizeBoardLinkBoardId(
+            "  board-company  ",
+            out var boardId,
+            out var validErrorMessage);
+
+        Assert.True(parsedValid);
+        Assert.Equal("board-company", boardId);
+        Assert.Equal(string.Empty, validErrorMessage);
+
+        var parsedInvalid = NotesSharingContracts.TryNormalizeBoardLinkBoardId(
+            "board/invalid",
+            out var invalidBoardId,
+            out var invalidErrorMessage);
+
+        Assert.False(parsedInvalid);
+        Assert.Equal(string.Empty, invalidBoardId);
+        Assert.Equal(
+            "boardId must be 1-128 characters and contain only letters, numbers, dots, underscores, or hyphens.",
+            invalidErrorMessage);
+    }
+
+    [Fact]
     public void TryNormalizeSharingRole_NormalizesCaseAndWhitespace()
     {
         var parsed = NotesSharingContracts.TryNormalizeSharingRole(
@@ -139,5 +163,22 @@ public sealed class NotesSharingContractsTests
         Assert.NotNull(grant.GetProperty("createdAt").GetString());
         Assert.NotNull(grant.GetProperty("updatedAt").GetString());
         Assert.Equal(JsonValueKind.Null, grant.GetProperty("revokedAt").ValueKind);
+    }
+
+    [Fact]
+    public void ResolveNotesBoardLinkResponseDto_SerializesWithExpectedWireShape()
+    {
+        var payload = new ResolveNotesBoardLinkResponseDto(
+            WorkspaceId: "workspace-1",
+            OwnerUserId: 10,
+            BoardId: "board-company",
+            BoardTitle: "Company");
+
+        using var parsedJson = JsonDocument.Parse(JsonSerializer.Serialize(payload));
+        var root = parsedJson.RootElement;
+        Assert.Equal("workspace-1", root.GetProperty("workspaceId").GetString());
+        Assert.Equal(10, root.GetProperty("ownerUserId").GetInt64());
+        Assert.Equal("board-company", root.GetProperty("boardId").GetString());
+        Assert.Equal("Company", root.GetProperty("boardTitle").GetString());
     }
 }

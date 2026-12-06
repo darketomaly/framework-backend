@@ -22,6 +22,7 @@ The backend now exposes account-scoped notes document persistence for `notes.dar
   - effective access payloads (`canRead`/`canEdit`, effective role, owner flag),
   - invitation payloads and lifecycle statuses (`pending`, `accepted`, `revoked`, `expired`),
   - share-grant payloads (create/list/revoke) using GitHub-login invite targets,
+  - board-link resolver payloads (`workspaceId`, `ownerUserId`, `boardId`, `boardTitle`) for board-only public share links,
   - optimistic-concurrency conflict envelopes (`error: "version_conflict"` + `current` snapshot).
 - Contract normalization includes GitHub-login validation (`inviteeLogin`) aligned with frontend invite parsing rules.
 - Persisted sharing metadata includes:

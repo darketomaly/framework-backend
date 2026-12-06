@@ -67,6 +67,32 @@ public static class NotesSharingContracts
         return true;
     }
 
+    public static bool TryNormalizeBoardLinkBoardId(
+        string? rawBoardId,
+        out string boardId,
+        out string errorMessage)
+    {
+        boardId = string.Empty;
+        errorMessage = string.Empty;
+
+        if (string.IsNullOrWhiteSpace(rawBoardId))
+        {
+            errorMessage = "boardId is required.";
+            return false;
+        }
+
+        var normalized = rawBoardId.Trim();
+        if (!ScopeRootBoardIdPattern.IsMatch(normalized))
+        {
+            errorMessage =
+                "boardId must be 1-128 characters and contain only letters, numbers, dots, underscores, or hyphens.";
+            return false;
+        }
+
+        boardId = normalized;
+        return true;
+    }
+
     public static bool TryNormalizeSharingRole(
         string? rawRole,
         out string role,
@@ -206,6 +232,12 @@ public sealed record CreateNotesShareGrantResponseDto(
 
 public sealed record RevokeNotesShareGrantResponseDto(
     [property: JsonPropertyName("grant")] NotesShareGrantDto Grant);
+
+public sealed record ResolveNotesBoardLinkResponseDto(
+    [property: JsonPropertyName("workspaceId")] string WorkspaceId,
+    [property: JsonPropertyName("ownerUserId")] long OwnerUserId,
+    [property: JsonPropertyName("boardId")] string BoardId,
+    [property: JsonPropertyName("boardTitle")] string BoardTitle);
 
 public sealed record NotesDocumentVersionConflictCurrentDto(
     [property: JsonPropertyName("workspaceId")] string WorkspaceId,
