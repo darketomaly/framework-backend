@@ -79,9 +79,10 @@ The backend now exposes account-scoped notes document persistence for `notes.dar
   - Directly grants access to a GitHub login (no pending acceptance step).
   - Request shape: `{ workspaceId, scopeRootBoardId, role, inviteeLogin }`.
   - Response shape: `{ grant }` where `grant` includes scope/role/principal profile fields and timestamps.
-- `GET /v1/notes/share/grants?workspaceId=<id>&boardId=<id>`
+- `GET /v1/notes/share/grants?workspaceId=<id>&boardId=<id>&ownerUserId=<id?>`
   - Requires authenticated session cookie.
-  - Lists active grants for an owner-managed board scope.
+  - Lists active grants for a readable board scope.
+  - `ownerUserId` is optional; when provided, the caller must have read access to that owner/scope (used by shared-link collaborators).
   - Response shape: `{ workspaceId, ownerUserId, boardId, grants[] }`.
 - `DELETE /v1/notes/share/grants/{grantId}?workspaceId=<id>`
   - Requires authenticated session cookie.

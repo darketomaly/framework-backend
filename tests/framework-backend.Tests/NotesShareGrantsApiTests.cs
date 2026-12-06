@@ -106,6 +106,22 @@ public sealed class NotesShareGrantsApiTests
         var sharedReadResponse = await fixture.Client.SendAsync(sharedReadRequest);
         Assert.Equal(HttpStatusCode.OK, sharedReadResponse.StatusCode);
 
+        var collaboratorListRequest = new HttpRequestMessage(
+            HttpMethod.Get,
+            $"/v1/notes/share/grants?workspaceId=default&ownerUserId={ownerUserId}&boardId=company");
+        collaboratorListRequest.Headers.Add("Cookie", $"{SessionCookieName}={collaboratorToken}");
+        var collaboratorListResponse = await fixture.Client.SendAsync(collaboratorListRequest);
+        Assert.Equal(HttpStatusCode.OK, collaboratorListResponse.StatusCode);
+        using (var collaboratorListJson =
+               JsonDocument.Parse(await collaboratorListResponse.Content.ReadAsStringAsync()))
+        {
+            Assert.Equal(ownerUserId, collaboratorListJson.RootElement.GetProperty("ownerUserId").GetInt64());
+            Assert.Equal(1, collaboratorListJson.RootElement.GetProperty("grants").GetArrayLength());
+            Assert.Equal("octocat",
+                collaboratorListJson.RootElement.GetProperty("grants")[0].GetProperty("principalLogin")
+                    .GetString());
+        }
+
         var revokeRequest = new HttpRequestMessage(
             HttpMethod.Delete,
             $"/v1/notes/share/grants/{grantId}?workspaceId=default");

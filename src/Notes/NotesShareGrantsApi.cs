@@ -21,6 +21,7 @@ public static class NotesShareGrantsApi
         ISessionCookieAuthenticator sessionAuthenticator,
         INotesDocumentService notesDocumentService,
         INotesShareGrantRepository shareGrantRepository,
+        INotesAuthorizationResolver authorizationResolver,
         CancellationToken cancellationToken)
     {
         var authResult = sessionAuthenticator.Authenticate(context.Request);
@@ -77,10 +78,25 @@ public static class NotesShareGrantsApi
         }
 
         var actorUserId = authResult.User.Id;
+        if (!TryResolveTargetOwnerUserId(
+                actorUserId: actorUserId,
+                rawOwnerUserId: context.Request.Query.TryGetValue("ownerUserId", out var ownerValues)
+                    ? ownerValues.ToString()
+                    : null,
+                out var targetOwnerUserId,
+                out var ownerUserIdError))
+        {
+            return Results.BadRequest(new
+            {
+                error = "invalid_owner_user_id",
+                message = ownerUserIdError
+            });
+        }
+
         try
         {
             var current = await notesDocumentService.GetCurrentAsync(
-                actorUserId,
+                targetOwnerUserId,
                 workspaceId,
                 cancellationToken);
             if (current is null)
@@ -103,15 +119,52 @@ public static class NotesShareGrantsApi
                 });
             }
 
+            if (targetOwnerUserId != actorUserId)
+            {
+                if (!TryParseDocumentJson(current.DocumentJson, out var currentDocumentElement))
+                {
+                    return Results.Json(
+                        new
+                        {
+                            error = "invalid_stored_document",
+                            message = "Stored document payload is invalid JSON."
+                        },
+                        statusCode: StatusCodes.Status500InternalServerError);
+                }
+
+                var principalGrants = await shareGrantRepository.ListForPrincipalAsync(
+                    ownerUserId: targetOwnerUserId,
+                    workspaceId: workspaceId,
+                    principalUserId: actorUserId,
+                    cancellationToken: cancellationToken);
+                var accessDecision = authorizationResolver.ResolveAccess(new NotesAccessRequest(
+                    OwnerUserId: targetOwnerUserId,
+                    ActorUserId: actorUserId,
+                    WorkspaceId: workspaceId,
+                    RequestedBoardId: boardId,
+                    DocumentTree: currentDocumentElement,
+                    Grants: principalGrants));
+                if (!accessDecision.CanRead)
+                {
+                    return Results.Json(
+                        new
+                        {
+                            error = "forbidden",
+                            message = "You do not have read access to that board scope."
+                        },
+                        statusCode: StatusCodes.Status403Forbidden);
+                }
+            }
+
             var grants = await shareGrantRepository.ListActiveForScopeAsync(
-                ownerUserId: actorUserId,
+                ownerUserId: targetOwnerUserId,
                 workspaceId: workspaceId,
                 scopeRootBoardId: boardId,
                 cancellationToken: cancellationToken);
 
             return Results.Ok(new ListNotesShareGrantsResponseDto(
                 WorkspaceId: workspaceId,
-                OwnerUserId: actorUserId,
+                OwnerUserId: targetOwnerUserId,
                 BoardId: boardId,
                 Grants: grants.Select(ToShareGrantDto).ToArray()));
         }
@@ -415,6 +468,45 @@ public static class NotesShareGrantsApi
         }
 
         return true;
+    }
+
+    private static bool TryResolveTargetOwnerUserId(
+        long actorUserId,
+        string? rawOwnerUserId,
+        out long ownerUserId,
+        out string errorMessage)
+    {
+        ownerUserId = actorUserId;
+        errorMessage = string.Empty;
+
+        if (string.IsNullOrWhiteSpace(rawOwnerUserId))
+        {
+            return true;
+        }
+
+        if (!long.TryParse(rawOwnerUserId.Trim(), out var parsedOwnerUserId) || parsedOwnerUserId <= 0)
+        {
+            errorMessage = "ownerUserId must be a positive integer when provided.";
+            return false;
+        }
+
+        ownerUserId = parsedOwnerUserId;
+        return true;
+    }
+
+    private static bool TryParseDocumentJson(string documentJson, out JsonElement document)
+    {
+        document = default;
+        try
+        {
+            using var parsedDocument = JsonDocument.Parse(documentJson);
+            document = parsedDocument.RootElement.Clone();
+            return true;
+        }
+        catch (JsonException)
+        {
+            return false;
+        }
     }
 
     private static NotesShareGrantDto ToShareGrantDto(NotesShareGrantRecord grant)
