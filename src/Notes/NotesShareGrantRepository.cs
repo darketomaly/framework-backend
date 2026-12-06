@@ -9,7 +9,51 @@ public interface INotesShareGrantRepository
         string workspaceId,
         long principalUserId,
         CancellationToken cancellationToken);
+
+    Task<NotesShareGrantRecord> UpsertActiveGrantAsync(
+        UpsertNotesShareGrantRequest request,
+        CancellationToken cancellationToken);
+
+    Task<IReadOnlyList<NotesShareGrantRecord>> ListActiveForScopeAsync(
+        long ownerUserId,
+        string workspaceId,
+        string scopeRootBoardId,
+        CancellationToken cancellationToken);
+
+    Task<NotesShareGrantRecord?> RevokeActiveGrantAsync(
+        long ownerUserId,
+        string workspaceId,
+        long grantId,
+        long revokedByUserId,
+        CancellationToken cancellationToken);
 }
+
+public sealed record UpsertNotesShareGrantRequest(
+    long OwnerUserId,
+    string WorkspaceId,
+    string ScopeRootBoardId,
+    long PrincipalUserId,
+    string PrincipalLogin,
+    string? PrincipalAvatarUrl,
+    string Role,
+    long GrantedByUserId,
+    long? SourceInvitationId = null);
+
+public sealed record NotesShareGrantRecord(
+    long GrantId,
+    long OwnerUserId,
+    string WorkspaceId,
+    string ScopeRootBoardId,
+    long PrincipalUserId,
+    string PrincipalLogin,
+    string? PrincipalAvatarUrl,
+    string Role,
+    long? SourceInvitationId,
+    long? GrantedByUserId,
+    DateTimeOffset CreatedAt,
+    DateTimeOffset UpdatedAt,
+    DateTimeOffset? RevokedAt,
+    long? RevokedByUserId);
 
 public sealed class PostgresNotesShareGrantRepository : INotesShareGrantRepository
 {
@@ -70,6 +114,244 @@ public sealed class PostgresNotesShareGrantRepository : INotesShareGrantReposito
                 "Failed to load notes sharing grants from PostgreSQL.",
                 exception);
         }
+    }
+
+    public async Task<NotesShareGrantRecord> UpsertActiveGrantAsync(
+        UpsertNotesShareGrantRequest request,
+        CancellationToken cancellationToken)
+    {
+        await using var database = await OpenDatabaseConnectionOrThrow(cancellationToken);
+
+        try
+        {
+            await using var command = new NpgsqlCommand(
+                """
+                INSERT INTO notes_share_grants (
+                    owner_user_id,
+                    workspace_id,
+                    scope_root_board_id,
+                    principal_user_id,
+                    principal_login,
+                    principal_avatar_url,
+                    role,
+                    source_invitation_id,
+                    granted_by_user_id,
+                    updated_at,
+                    revoked_at,
+                    revoked_by_user_id
+                )
+                VALUES (
+                    @ownerUserId,
+                    @workspaceId,
+                    @scopeRootBoardId,
+                    @principalUserId,
+                    @principalLogin,
+                    @principalAvatarUrl,
+                    @role,
+                    @sourceInvitationId,
+                    @grantedByUserId,
+                    NOW(),
+                    NULL,
+                    NULL
+                )
+                ON CONFLICT (
+                    owner_user_id,
+                    workspace_id,
+                    scope_root_board_id,
+                    principal_user_id
+                )
+                WHERE revoked_at IS NULL
+                DO UPDATE
+                SET role = EXCLUDED.role,
+                    principal_login = EXCLUDED.principal_login,
+                    principal_avatar_url = EXCLUDED.principal_avatar_url,
+                    source_invitation_id = COALESCE(EXCLUDED.source_invitation_id, notes_share_grants.source_invitation_id),
+                    granted_by_user_id = EXCLUDED.granted_by_user_id,
+                    updated_at = NOW(),
+                    revoked_at = NULL,
+                    revoked_by_user_id = NULL
+                RETURNING
+                    id,
+                    owner_user_id,
+                    workspace_id,
+                    scope_root_board_id,
+                    principal_user_id,
+                    principal_login,
+                    principal_avatar_url,
+                    role,
+                    source_invitation_id,
+                    granted_by_user_id,
+                    created_at,
+                    updated_at,
+                    revoked_at,
+                    revoked_by_user_id
+                """,
+                database);
+
+            command.Parameters.AddWithValue("ownerUserId", request.OwnerUserId);
+            command.Parameters.AddWithValue("workspaceId", request.WorkspaceId);
+            command.Parameters.AddWithValue("scopeRootBoardId", request.ScopeRootBoardId);
+            command.Parameters.AddWithValue("principalUserId", request.PrincipalUserId);
+            command.Parameters.AddWithValue("principalLogin", request.PrincipalLogin);
+            command.Parameters.AddWithValue(
+                "principalAvatarUrl",
+                (object?)request.PrincipalAvatarUrl ?? DBNull.Value);
+            command.Parameters.AddWithValue("role", request.Role);
+            command.Parameters.AddWithValue(
+                "sourceInvitationId",
+                (object?)request.SourceInvitationId ?? DBNull.Value);
+            command.Parameters.AddWithValue("grantedByUserId", request.GrantedByUserId);
+
+            await using var reader = await command.ExecuteReaderAsync(cancellationToken);
+            if (!await reader.ReadAsync(cancellationToken))
+            {
+                throw new NotesRepositoryUnavailableException(
+                    "Failed to upsert notes sharing grant in PostgreSQL.");
+            }
+
+            return ReadShareGrant(reader);
+        }
+        catch (NpgsqlException exception)
+        {
+            throw new NotesRepositoryUnavailableException(
+                "Failed to upsert notes sharing grant in PostgreSQL.",
+                exception);
+        }
+    }
+
+    public async Task<IReadOnlyList<NotesShareGrantRecord>> ListActiveForScopeAsync(
+        long ownerUserId,
+        string workspaceId,
+        string scopeRootBoardId,
+        CancellationToken cancellationToken)
+    {
+        await using var database = await OpenDatabaseConnectionOrThrow(cancellationToken);
+
+        try
+        {
+            await using var command = new NpgsqlCommand(
+                """
+                SELECT
+                    id,
+                    owner_user_id,
+                    workspace_id,
+                    scope_root_board_id,
+                    principal_user_id,
+                    principal_login,
+                    principal_avatar_url,
+                    role,
+                    source_invitation_id,
+                    granted_by_user_id,
+                    created_at,
+                    updated_at,
+                    revoked_at,
+                    revoked_by_user_id
+                FROM notes_share_grants
+                WHERE owner_user_id = @ownerUserId
+                  AND workspace_id = @workspaceId
+                  AND scope_root_board_id = @scopeRootBoardId
+                  AND revoked_at IS NULL
+                ORDER BY lower(principal_login), principal_user_id
+                """,
+                database);
+            command.Parameters.AddWithValue("ownerUserId", ownerUserId);
+            command.Parameters.AddWithValue("workspaceId", workspaceId);
+            command.Parameters.AddWithValue("scopeRootBoardId", scopeRootBoardId);
+
+            var results = new List<NotesShareGrantRecord>();
+            await using var reader = await command.ExecuteReaderAsync(cancellationToken);
+            while (await reader.ReadAsync(cancellationToken))
+            {
+                results.Add(ReadShareGrant(reader));
+            }
+
+            return results;
+        }
+        catch (NpgsqlException exception)
+        {
+            throw new NotesRepositoryUnavailableException(
+                "Failed to list notes sharing grants from PostgreSQL.",
+                exception);
+        }
+    }
+
+    public async Task<NotesShareGrantRecord?> RevokeActiveGrantAsync(
+        long ownerUserId,
+        string workspaceId,
+        long grantId,
+        long revokedByUserId,
+        CancellationToken cancellationToken)
+    {
+        await using var database = await OpenDatabaseConnectionOrThrow(cancellationToken);
+
+        try
+        {
+            await using var command = new NpgsqlCommand(
+                """
+                UPDATE notes_share_grants
+                SET revoked_at = NOW(),
+                    revoked_by_user_id = @revokedByUserId,
+                    updated_at = NOW()
+                WHERE id = @grantId
+                  AND owner_user_id = @ownerUserId
+                  AND workspace_id = @workspaceId
+                  AND revoked_at IS NULL
+                RETURNING
+                    id,
+                    owner_user_id,
+                    workspace_id,
+                    scope_root_board_id,
+                    principal_user_id,
+                    principal_login,
+                    principal_avatar_url,
+                    role,
+                    source_invitation_id,
+                    granted_by_user_id,
+                    created_at,
+                    updated_at,
+                    revoked_at,
+                    revoked_by_user_id
+                """,
+                database);
+
+            command.Parameters.AddWithValue("grantId", grantId);
+            command.Parameters.AddWithValue("ownerUserId", ownerUserId);
+            command.Parameters.AddWithValue("workspaceId", workspaceId);
+            command.Parameters.AddWithValue("revokedByUserId", revokedByUserId);
+
+            await using var reader = await command.ExecuteReaderAsync(cancellationToken);
+            if (!await reader.ReadAsync(cancellationToken))
+            {
+                return null;
+            }
+
+            return ReadShareGrant(reader);
+        }
+        catch (NpgsqlException exception)
+        {
+            throw new NotesRepositoryUnavailableException(
+                "Failed to revoke notes sharing grant in PostgreSQL.",
+                exception);
+        }
+    }
+
+    private static NotesShareGrantRecord ReadShareGrant(NpgsqlDataReader reader)
+    {
+        return new NotesShareGrantRecord(
+            GrantId: reader.GetInt64(0),
+            OwnerUserId: reader.GetInt64(1),
+            WorkspaceId: reader.GetString(2),
+            ScopeRootBoardId: reader.GetString(3),
+            PrincipalUserId: reader.GetInt64(4),
+            PrincipalLogin: reader.GetString(5),
+            PrincipalAvatarUrl: reader.IsDBNull(6) ? null : reader.GetString(6),
+            Role: reader.GetString(7),
+            SourceInvitationId: reader.IsDBNull(8) ? null : reader.GetInt64(8),
+            GrantedByUserId: reader.IsDBNull(9) ? null : reader.GetInt64(9),
+            CreatedAt: reader.GetFieldValue<DateTimeOffset>(10),
+            UpdatedAt: reader.GetFieldValue<DateTimeOffset>(11),
+            RevokedAt: reader.IsDBNull(12) ? null : reader.GetFieldValue<DateTimeOffset>(12),
+            RevokedByUserId: reader.IsDBNull(13) ? null : reader.GetInt64(13));
     }
 
     private static async Task<NpgsqlConnection> OpenDatabaseConnectionOrThrow(CancellationToken cancellationToken)

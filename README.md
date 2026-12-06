@@ -24,6 +24,11 @@ The backend now exposes account-scoped notes document persistence for `notes.dar
   - stage-3 share-grant payloads (create/list/revoke) using GitHub-login invite targets,
   - optimistic-concurrency conflict envelopes (`error: "version_conflict"` + `current` snapshot).
 - Contract normalization now includes GitHub-login validation (`inviteeLogin`) aligned with frontend invite parsing rules.
+- Stage-3 data foundation now extends persisted sharing metadata with:
+  - invitation login target support (`invitee_login`),
+  - grant principal profile snapshots (`principal_login`, `principal_avatar_url`),
+  - grant actor audit fields (`granted_by_user_id`, `revoked_by_user_id`),
+  - pending-invite and active-scope listing indexes for collaborator operations.
 - Resolver behavior:
   - owner has full access,
   - grants on a scope board inherit to descendants,
@@ -102,10 +107,12 @@ Apply the SQL migration file:
 
 - `src/Database/Migrations/20261130_notes_documents.sql`
 - `src/Database/Migrations/20261201_notes_sharing_foundation.sql`
+- `src/Database/Migrations/20261206_notes_sharing_stage3_data_foundation.sql`
 
 Rollback script for the sharing foundation migration:
 
 - `src/Database/Migrations/20261201_notes_sharing_foundation.rollback.sql`
+- `src/Database/Migrations/20261206_notes_sharing_stage3_data_foundation.rollback.sql`
 
 ## Production rollout checklist (framework-site + framework-backend + notes)
 
@@ -121,14 +128,15 @@ Rollback script for the sharing foundation migration:
 
 1. Apply `src/Database/Migrations/20261130_notes_documents.sql`.
 2. Apply `src/Database/Migrations/20261201_notes_sharing_foundation.sql`.
-3. Deploy this backend and validate:
+3. Apply `src/Database/Migrations/20261206_notes_sharing_stage3_data_foundation.sql`.
+4. Deploy this backend and validate:
    - `GET /v1/auth/session`
    - `GET /v1/notes/document?workspaceId=default`
    - `PUT /v1/notes/document`
    - `GET /v1/notes/share/user-suggestions?q=dark`
    - `GET /v1/notes/realtime/session?workspaceId=default`
-4. Deploy `framework-site` with matching `AUTH_SESSION_SECRET`.
-5. Deploy `notes`.
+5. Deploy `framework-site` with matching `AUTH_SESSION_SECRET`.
+6. Deploy `notes`.
 
 ### Manual smoke test script
 

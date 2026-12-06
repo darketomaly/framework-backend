@@ -927,6 +927,8 @@ public sealed class NotesDocumentApiTests
     {
         private readonly object _lock = new();
         private readonly List<NotesShareGrantContext> _grants = [];
+        private readonly List<NotesShareGrantRecord> _grantRecords = [];
+        private long _nextGrantId = 1;
 
         public Task<IReadOnlyList<NotesShareGrantContext>> ListForPrincipalAsync(
             long ownerUserId,
@@ -944,6 +946,113 @@ public sealed class NotesDocumentApiTests
                         grant.PrincipalUserId == principalUserId)
                     .ToArray();
                 return Task.FromResult<IReadOnlyList<NotesShareGrantContext>>(matching);
+            }
+        }
+
+        public Task<NotesShareGrantRecord> UpsertActiveGrantAsync(
+            UpsertNotesShareGrantRequest request,
+            CancellationToken cancellationToken)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            lock (_lock)
+            {
+                var existingIndex = _grantRecords.FindIndex(grant =>
+                    grant.OwnerUserId == request.OwnerUserId &&
+                    string.Equals(grant.WorkspaceId, request.WorkspaceId, StringComparison.Ordinal) &&
+                    string.Equals(grant.ScopeRootBoardId, request.ScopeRootBoardId, StringComparison.Ordinal) &&
+                    grant.PrincipalUserId == request.PrincipalUserId &&
+                    grant.RevokedAt is null);
+
+                var now = DateTimeOffset.UtcNow;
+                if (existingIndex >= 0)
+                {
+                    var existing = _grantRecords[existingIndex];
+                    var updated = existing with
+                    {
+                        PrincipalLogin = request.PrincipalLogin,
+                        PrincipalAvatarUrl = request.PrincipalAvatarUrl,
+                        Role = request.Role,
+                        SourceInvitationId = request.SourceInvitationId ?? existing.SourceInvitationId,
+                        GrantedByUserId = request.GrantedByUserId,
+                        UpdatedAt = now,
+                        RevokedAt = null,
+                        RevokedByUserId = null
+                    };
+                    _grantRecords[existingIndex] = updated;
+                    return Task.FromResult(updated);
+                }
+
+                var created = new NotesShareGrantRecord(
+                    GrantId: _nextGrantId++,
+                    OwnerUserId: request.OwnerUserId,
+                    WorkspaceId: request.WorkspaceId,
+                    ScopeRootBoardId: request.ScopeRootBoardId,
+                    PrincipalUserId: request.PrincipalUserId,
+                    PrincipalLogin: request.PrincipalLogin,
+                    PrincipalAvatarUrl: request.PrincipalAvatarUrl,
+                    Role: request.Role,
+                    SourceInvitationId: request.SourceInvitationId,
+                    GrantedByUserId: request.GrantedByUserId,
+                    CreatedAt: now,
+                    UpdatedAt: now,
+                    RevokedAt: null,
+                    RevokedByUserId: null);
+                _grantRecords.Add(created);
+                return Task.FromResult(created);
+            }
+        }
+
+        public Task<IReadOnlyList<NotesShareGrantRecord>> ListActiveForScopeAsync(
+            long ownerUserId,
+            string workspaceId,
+            string scopeRootBoardId,
+            CancellationToken cancellationToken)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            lock (_lock)
+            {
+                var matching = _grantRecords
+                    .Where(grant =>
+                        grant.OwnerUserId == ownerUserId &&
+                        string.Equals(grant.WorkspaceId, workspaceId, StringComparison.Ordinal) &&
+                        string.Equals(grant.ScopeRootBoardId, scopeRootBoardId, StringComparison.Ordinal) &&
+                        grant.RevokedAt is null)
+                    .OrderBy(grant => grant.PrincipalLogin, StringComparer.OrdinalIgnoreCase)
+                    .ThenBy(grant => grant.PrincipalUserId)
+                    .ToArray();
+                return Task.FromResult<IReadOnlyList<NotesShareGrantRecord>>(matching);
+            }
+        }
+
+        public Task<NotesShareGrantRecord?> RevokeActiveGrantAsync(
+            long ownerUserId,
+            string workspaceId,
+            long grantId,
+            long revokedByUserId,
+            CancellationToken cancellationToken)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            lock (_lock)
+            {
+                var index = _grantRecords.FindIndex(grant =>
+                    grant.GrantId == grantId &&
+                    grant.OwnerUserId == ownerUserId &&
+                    string.Equals(grant.WorkspaceId, workspaceId, StringComparison.Ordinal) &&
+                    grant.RevokedAt is null);
+                if (index < 0)
+                {
+                    return Task.FromResult<NotesShareGrantRecord?>(null);
+                }
+
+                var now = DateTimeOffset.UtcNow;
+                var revoked = _grantRecords[index] with
+                {
+                    RevokedAt = now,
+                    RevokedByUserId = revokedByUserId,
+                    UpdatedAt = now
+                };
+                _grantRecords[index] = revoked;
+                return Task.FromResult<NotesShareGrantRecord?>(revoked);
             }
         }
 
