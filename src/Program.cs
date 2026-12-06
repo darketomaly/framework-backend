@@ -11,6 +11,7 @@ public class Program
         builder.Services.AddSingleton<ISessionCookieAuthenticator>(_ => SessionCookieAuthenticator.CreateFromEnvironment());
         builder.Services.AddSingleton<INotesDocumentRepository, PostgresNotesDocumentRepository>();
         builder.Services.AddSingleton<INotesDocumentService, NotesDocumentService>();
+        builder.Services.AddSingleton<INotesBoardLinkRepository, PostgresNotesBoardLinkRepository>();
         builder.Services.AddSingleton<INotesShareGrantRepository, PostgresNotesShareGrantRepository>();
         builder.Services.AddSingleton<INotesAuthorizationResolver, NotesAuthorizationResolver>();
         builder.Services.AddSingleton<INotesPublicUserLookupClient, GitHubNotesPublicUserLookupClient>();
@@ -59,6 +60,7 @@ public class Program
         NotesRealtimeSessionApi.Configure(app);
         NotesUserSuggestionsApi.Configure(app);
         NotesShareGrantsApi.Configure(app);
+        NotesBoardLinksApi.Configure(app);
 
         app.Run();
     }

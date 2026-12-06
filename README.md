@@ -29,7 +29,8 @@ The backend now exposes account-scoped notes document persistence for `notes.dar
   - invitation login target support (`invitee_login`),
   - grant principal profile snapshots (`principal_login`, `principal_avatar_url`),
   - grant actor audit fields (`granted_by_user_id`, `revoked_by_user_id`),
-  - pending-invite and active-scope listing indexes for collaborator operations.
+  - pending-invite and active-scope listing indexes for collaborator operations,
+  - board-link index foundation (`notes_board_index`) maintained by a `notes_documents` trigger for board-id resolution.
 - Resolver behavior:
   - owner has full access,
   - grants on a scope board inherit to descendants,
@@ -85,6 +86,13 @@ The backend now exposes account-scoped notes document persistence for `notes.dar
   - Lists active grants for a readable board scope.
   - `ownerUserId` is optional; when provided, the caller must have read access to that owner/scope (used by shared-link collaborators).
   - Response shape: `{ workspaceId, ownerUserId, boardId, grants[] }`.
+- `GET /v1/notes/share/resolve-board-link?boardId=<id>`
+  - No authenticated session required.
+  - Resolves canonical board-link context from backend index.
+  - Response shape: `{ workspaceId, ownerUserId, boardId, boardTitle }`.
+  - Returns:
+    - `404` (`board_not_found`) when board id does not exist,
+    - `409` (`board_id_not_unique`) when multiple owner/workspace documents match the same board id.
 - `DELETE /v1/notes/share/grants/{grantId}?workspaceId=<id>`
   - Requires authenticated session cookie.
   - Revokes an active grant by id (owner-managed only).
