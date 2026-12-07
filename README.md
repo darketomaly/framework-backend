@@ -123,11 +123,13 @@ Apply the SQL migration file:
 - `src/Database/Migrations/20261130_notes_documents.sql`
 - `src/Database/Migrations/20261201_notes_sharing_foundation.sql`
 - `src/Database/Migrations/20261206_notes_sharing_stage3_data_foundation.sql`
+- `src/Database/Migrations/20261207_notes_board_index_foundation.sql`
 
 Rollback script for the sharing foundation migration:
 
 - `src/Database/Migrations/20261201_notes_sharing_foundation.rollback.sql`
 - `src/Database/Migrations/20261206_notes_sharing_stage3_data_foundation.rollback.sql`
+- `src/Database/Migrations/20261207_notes_board_index_foundation.rollback.sql`
 
 ## Production rollout checklist (framework-site + framework-backend + notes)
 
@@ -144,22 +146,27 @@ Rollback script for the sharing foundation migration:
 1. Apply `src/Database/Migrations/20261130_notes_documents.sql`.
 2. Apply `src/Database/Migrations/20261201_notes_sharing_foundation.sql`.
 3. Apply `src/Database/Migrations/20261206_notes_sharing_stage3_data_foundation.sql`.
-4. Deploy this backend and validate:
+4. Apply `src/Database/Migrations/20261207_notes_board_index_foundation.sql`.
+5. Deploy this backend and validate:
    - `GET /v1/auth/session`
    - `GET /v1/notes/document?workspaceId=default`
    - `PUT /v1/notes/document`
+   - `GET /v1/notes/share/grants?workspaceId=default&boardId=<boardId>`
+   - `GET /v1/notes/share/resolve-board-link?boardId=<boardId>`
    - `GET /v1/notes/share/user-suggestions?q=dark`
    - `GET /v1/notes/realtime/session?workspaceId=default`
-5. Deploy `framework-site` with matching `AUTH_SESSION_SECRET`.
-6. Deploy `notes`.
+6. Deploy `framework-site` with matching `AUTH_SESSION_SECRET`.
+7. Deploy `notes`.
 
 ### Manual smoke test script
 
 1. Logged-out local notes persist across refresh.
 2. Login switches user to cloud-backed notes.
-3. Two open tabs stay in sync during edits.
-4. Second device/browser for same account sees same notes.
-5. Logout returns to local-only notes mode.
+3. Authorized collaborator can open a board/title share link and read scoped content.
+4. Unauthorized account (or logged-out user) gets explicit no-access for that shared board link.
+5. Two open tabs stay in sync during edits.
+6. Second device/browser for same account sees same notes.
+7. Logout returns to local-only notes mode.
 
 ### Observability checklist
 
