@@ -224,6 +224,197 @@ public sealed class NotesShareGrantsApiTests
         Assert.Equal(HttpStatusCode.Unauthorized, response.StatusCode);
     }
 
+    [Fact]
+    public async Task ShareGrant_List_ForExternalOwnerWithoutScopeGrant_ReturnsForbidden()
+    {
+        await using var fixture = await CreateFixtureAsync();
+        const long ownerUserId = 9101;
+        const long collaboratorUserId = 9102;
+        fixture.Documents.Upsert(
+            userId: ownerUserId,
+            workspaceId: "default",
+            documentJson:
+            """
+            {
+              "version": 1,
+              "rootBoard": {
+                "id": "home",
+                "items": [
+                  {
+                    "id": "group-company",
+                    "type": "group",
+                    "board": { "id": "company", "items": [], "connections": [] }
+                  }
+                ],
+                "connections": []
+              },
+              "boardPathIds": ["home"],
+              "selectedItemIds": []
+            }
+            """);
+
+        var collaboratorToken = CreateSessionToken(collaboratorUserId, "collaborator");
+        var request = new HttpRequestMessage(
+            HttpMethod.Get,
+            $"/v1/notes/share/grants?workspaceId=default&ownerUserId={ownerUserId}&boardId=company");
+        request.Headers.Add("Cookie", $"{SessionCookieName}={collaboratorToken}");
+        var response = await fixture.Client.SendAsync(request);
+
+        Assert.Equal(HttpStatusCode.Forbidden, response.StatusCode);
+        using var json = JsonDocument.Parse(await response.Content.ReadAsStringAsync());
+        Assert.Equal("forbidden", json.RootElement.GetProperty("error").GetString());
+    }
+
+    [Fact]
+    public async Task ShareGrant_Create_WithOwnerUserIdQuery_DoesNotEscalateToAnotherOwner()
+    {
+        await using var fixture = await CreateFixtureAsync();
+        const long ownerUserId = 9201;
+        const long actorUserId = 9202;
+        fixture.UserLookup.AddUser(new NotesPublicUserSuggestion(
+            UserId: 9203,
+            Login: "invitee-user",
+            AvatarUrl: null,
+            ProfileUrl: "https://github.com/invitee-user"));
+        fixture.Documents.Upsert(
+            userId: ownerUserId,
+            workspaceId: "default",
+            documentJson:
+            """
+            {
+              "version": 1,
+              "rootBoard": {
+                "id": "home",
+                "items": [
+                  {
+                    "id": "group-company",
+                    "type": "group",
+                    "board": { "id": "company", "items": [], "connections": [] }
+                  }
+                ],
+                "connections": []
+              },
+              "boardPathIds": ["home"],
+              "selectedItemIds": []
+            }
+            """);
+
+        var actorToken = CreateSessionToken(actorUserId, "actor");
+        var createResponse = await SendAuthorizedJsonAsync(
+            fixture.Client,
+            actorToken,
+            HttpMethod.Post,
+            $"/v1/notes/share/grants?ownerUserId={ownerUserId}",
+            """
+            {
+              "workspaceId": "default",
+              "scopeRootBoardId": "company",
+              "role": "viewer",
+              "inviteeLogin": "invitee-user"
+            }
+            """);
+
+        Assert.Equal(HttpStatusCode.Conflict, createResponse.StatusCode);
+        using (var createJson = JsonDocument.Parse(await createResponse.Content.ReadAsStringAsync()))
+        {
+            Assert.Equal("document_not_initialized", createJson.RootElement.GetProperty("error").GetString());
+        }
+
+        var ownerToken = CreateSessionToken(ownerUserId, "owner");
+        var ownerListRequest = new HttpRequestMessage(
+            HttpMethod.Get,
+            "/v1/notes/share/grants?workspaceId=default&boardId=company");
+        ownerListRequest.Headers.Add("Cookie", $"{SessionCookieName}={ownerToken}");
+        var ownerListResponse = await fixture.Client.SendAsync(ownerListRequest);
+
+        Assert.Equal(HttpStatusCode.OK, ownerListResponse.StatusCode);
+        using var ownerListJson = JsonDocument.Parse(await ownerListResponse.Content.ReadAsStringAsync());
+        Assert.Equal(0, ownerListJson.RootElement.GetProperty("grants").GetArrayLength());
+    }
+
+    [Fact]
+    public async Task ShareGrant_Revoke_WithOwnerUserIdQuery_DoesNotEscalateToAnotherOwner()
+    {
+        await using var fixture = await CreateFixtureAsync();
+        const long ownerUserId = 9301;
+        const long collaboratorUserId = 9302;
+        const long attackerUserId = 9303;
+        fixture.UserLookup.AddUser(new NotesPublicUserSuggestion(
+            UserId: collaboratorUserId,
+            Login: "octocat",
+            AvatarUrl: "https://avatars.githubusercontent.com/u/9302",
+            ProfileUrl: "https://github.com/octocat"));
+        fixture.Documents.Upsert(
+            userId: ownerUserId,
+            workspaceId: "default",
+            documentJson:
+            """
+            {
+              "version": 1,
+              "rootBoard": {
+                "id": "home",
+                "items": [
+                  {
+                    "id": "group-company",
+                    "type": "group",
+                    "board": { "id": "company", "items": [], "connections": [] }
+                  }
+                ],
+                "connections": []
+              },
+              "boardPathIds": ["home"],
+              "selectedItemIds": []
+            }
+            """);
+
+        var ownerToken = CreateSessionToken(ownerUserId, "owner");
+        var createResponse = await SendAuthorizedJsonAsync(
+            fixture.Client,
+            ownerToken,
+            HttpMethod.Post,
+            "/v1/notes/share/grants",
+            """
+            {
+              "workspaceId": "default",
+              "scopeRootBoardId": "company",
+              "role": "viewer",
+              "inviteeLogin": "octocat"
+            }
+            """);
+        Assert.Equal(HttpStatusCode.OK, createResponse.StatusCode);
+
+        string grantId;
+        using (var createJson = JsonDocument.Parse(await createResponse.Content.ReadAsStringAsync()))
+        {
+            grantId = createJson.RootElement.GetProperty("grant").GetProperty("grantId").GetString()
+                ?? string.Empty;
+        }
+        Assert.NotEqual(string.Empty, grantId);
+
+        var attackerToken = CreateSessionToken(attackerUserId, "attacker");
+        var revokeRequest = new HttpRequestMessage(
+            HttpMethod.Delete,
+            $"/v1/notes/share/grants/{grantId}?workspaceId=default&ownerUserId={ownerUserId}");
+        revokeRequest.Headers.Add("Cookie", $"{SessionCookieName}={attackerToken}");
+        var revokeResponse = await fixture.Client.SendAsync(revokeRequest);
+
+        Assert.Equal(HttpStatusCode.NotFound, revokeResponse.StatusCode);
+        using (var revokeJson = JsonDocument.Parse(await revokeResponse.Content.ReadAsStringAsync()))
+        {
+            Assert.Equal("share_grant_not_found", revokeJson.RootElement.GetProperty("error").GetString());
+        }
+
+        var ownerListRequest = new HttpRequestMessage(
+            HttpMethod.Get,
+            "/v1/notes/share/grants?workspaceId=default&boardId=company");
+        ownerListRequest.Headers.Add("Cookie", $"{SessionCookieName}={ownerToken}");
+        var ownerListResponse = await fixture.Client.SendAsync(ownerListRequest);
+
+        Assert.Equal(HttpStatusCode.OK, ownerListResponse.StatusCode);
+        using var ownerListJson = JsonDocument.Parse(await ownerListResponse.Content.ReadAsStringAsync());
+        Assert.Equal(1, ownerListJson.RootElement.GetProperty("grants").GetArrayLength());
+    }
+
     private static async Task<HttpResponseMessage> SendAuthorizedJsonAsync(
         HttpClient client,
         string sessionToken,

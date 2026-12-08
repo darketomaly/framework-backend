@@ -82,6 +82,18 @@ public sealed class NotesBoardLinksApiTests
         Assert.Equal("invalid_board_id", json.RootElement.GetProperty("error").GetString());
     }
 
+    [Fact]
+    public async Task ResolveBoardLink_WithoutBoardId_ReturnsBadRequest()
+    {
+        await using var fixture = await CreateFixtureAsync();
+
+        var response = await fixture.Client.GetAsync("/v1/notes/share/resolve-board-link");
+
+        Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
+        using var json = JsonDocument.Parse(await response.Content.ReadAsStringAsync());
+        Assert.Equal("invalid_board_id", json.RootElement.GetProperty("error").GetString());
+    }
+
     private static async Task<TestFixture> CreateFixtureAsync()
     {
         var builder = WebApplication.CreateBuilder();
