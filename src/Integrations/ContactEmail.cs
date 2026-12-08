@@ -90,7 +90,7 @@ public static class ContactEmail
             }
 
             return Results.Ok(new { message = "Message sent." });
-        });
+        }).RequireCors("Website");
     }
 
     private static bool IsValidEmail(string email) =>

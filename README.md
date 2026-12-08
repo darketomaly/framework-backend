@@ -9,6 +9,12 @@ On startup, the bot now applies a guild-specific profile for guild `157734804925
 
 This update is scoped to that guild only (it does not change the global bot username/avatar or other guild profiles).
 
+## Contact form email
+
+`POST /contact` accepts the website contact form and sends email through SMTP2GO. Configure `SMTP2GO_API_KEY`, `CONTACT_EMAIL_FROM`, and `CONTACT_EMAIL_TO` in the backend environment. To change the destination, update `CONTACT_EMAIL_TO` and restart/redeploy the backend; no SMTP2GO configuration change is needed.
+
+The endpoint explicitly uses the existing `Website` CORS policy so the frontend can read both success and error responses across origins. The policy also handles contact form preflight requests.
+
 ## Notes cloud sync API
 
 The backend now exposes account-scoped notes document persistence for `notes.darketomaly.com`.
