@@ -15,6 +15,15 @@ This update is scoped to that guild only (it does not change the global bot user
 
 The endpoint explicitly uses the existing `Website` CORS policy so the frontend can read both success and error responses across origins. The policy also handles contact form preflight requests.
 
+Email presentation is separate from delivery:
+
+- `src/Integrations/ContactEmail.cs` owns form validation, runtime configuration, and SMTP2GO delivery.
+- `src/Integrations/ContactEmailTemplate.cs` renders HTML-encoded contact details into embedded templates.
+- `src/Integrations/EmailTemplates/ContactEmail.html` owns the email layout, colors, inline styles, and Rajdhani font loading.
+- `src/Integrations/EmailTemplates/ContactEmailLogo.html` owns the optional logo, enabled with `CONTACT_EMAIL_LOGO_URL`.
+
+Templates are embedded in the backend assembly, so they are available after publishing without relying on the working directory. Rebuild/redeploy after editing them. Styles stay inline in the HTML templates for email-client compatibility. Rajdhani loads from Google Fonts in supported clients; clients that block web fonts (including Gmail and many Outlook versions) fall back to Arial/sans-serif.
+
 ## Notes cloud sync API
 
 The backend now exposes account-scoped notes document persistence for `notes.darketomaly.com`.

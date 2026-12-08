@@ -22,6 +22,10 @@
     </ItemGroup>
 
     <ItemGroup>
+      <EmbeddedResource Include="src\Integrations\EmailTemplates\*.html" LogicalName="framework_backend.EmailTemplates.%(Filename)%(Extension)" />
+    </ItemGroup>
+
+    <ItemGroup>
       <Compile Remove="tests\**\*.cs" />
       <None Remove="tests\**\*" />
       <Content Remove="tests\**\*" />

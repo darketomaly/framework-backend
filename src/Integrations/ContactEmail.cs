@@ -53,7 +53,11 @@ public static class ContactEmail
                 sender,
                 [recipient],
                 $"New message from {displayName}",
-                BuildHtml(displayName, email, messageText),
+                ContactEmailTemplate.Render(
+                    displayName,
+                    email,
+                    messageText,
+                    Environment.GetEnvironmentVariable("CONTACT_EMAIL_LOGO_URL")),
                 $"Name: {displayName}\nEmail: {email}\n\n{messageText}",
                 [new Smtp2GoHeader("Reply-To", email)],
                 true);
@@ -96,38 +100,6 @@ public static class ContactEmail
     private static bool IsValidEmail(string email) =>
         email.Length <= 320 &&
         new EmailAddressAttribute().IsValid(email);
-
-    private static string BuildHtml(string name, string email, string messageText)
-    {
-        var logoUrl = Environment.GetEnvironmentVariable("CONTACT_EMAIL_LOGO_URL");
-        var logo = string.IsNullOrWhiteSpace(logoUrl)
-            ? string.Empty
-            : $"<img src=\"{Escape(logoUrl)}\" alt=\"Darketomaly\" width=\"72\" style=\"display:block;border-radius:12px;margin-bottom:24px;\">";
-
-        return $"""
-            <!doctype html>
-            <html>
-              <body style="margin:0;background:#050708;color:#eaf0f2;font-family:Arial,sans-serif;">
-                <table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="background:#050708;padding:32px 12px;">
-                  <tr><td align="center">
-                    <table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="max-width:620px;background:#101416;border:1px solid #38434a;border-radius:14px;padding:32px;">
-                      <tr><td>
-                        {logo}
-                        <div style="color:#8fa0a8;font-size:12px;letter-spacing:2px;text-transform:uppercase;">darketomaly.com</div>
-                        <h1 style="margin:10px 0 24px;color:#ffffff;font-size:26px;">New contact message</h1>
-                        <p style="margin:0 0 8px;color:#b8c1c8;"><strong style="color:#ffffff;">Name:</strong> {Escape(name)}</p>
-                        <p style="margin:0 0 24px;color:#b8c1c8;"><strong style="color:#ffffff;">Email:</strong> <a href="mailto:{Escape(email)}" style="color:#b8c1c8;">{Escape(email)}</a></p>
-                        <div style="border-left:3px solid #b8c1c8;padding:4px 0 4px 16px;color:#eaf0f2;line-height:1.6;white-space:pre-wrap;">{Escape(messageText)}</div>
-                      </td></tr>
-                    </table>
-                  </td></tr>
-                </table>
-              </body>
-            </html>
-            """;
-    }
-
-    private static string Escape(string value) => System.Net.WebUtility.HtmlEncode(value);
 
     private sealed record Smtp2GoEmail(
         [property: JsonPropertyName("sender")] string Sender,
