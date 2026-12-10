@@ -38,6 +38,7 @@ public static class NotesDocumentContracts
 
 public sealed class SaveNotesDocumentRequest
 {
+    public Guid? SaveId { get; init; }
     public string? WorkspaceId { get; init; }
     public long? BaseVersion { get; init; }
     public long? OwnerUserId { get; init; }

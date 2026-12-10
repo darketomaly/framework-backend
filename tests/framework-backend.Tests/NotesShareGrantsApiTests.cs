@@ -542,7 +542,8 @@ public sealed class NotesShareGrantsApiTests
             long userId,
             string workspaceId,
             string documentJson,
-            CancellationToken cancellationToken)
+            CancellationToken cancellationToken,
+            NotesDocumentSaveIdentity? saveIdentity = null)
         {
             cancellationToken.ThrowIfCancellationRequested();
             lock (_lock)
@@ -568,7 +569,8 @@ public sealed class NotesShareGrantsApiTests
             string workspaceId,
             long expectedVersion,
             string documentJson,
-            CancellationToken cancellationToken)
+            CancellationToken cancellationToken,
+            NotesDocumentSaveIdentity? saveIdentity = null)
         {
             cancellationToken.ThrowIfCancellationRequested();
             lock (_lock)

@@ -19,7 +19,8 @@ public interface INotesDocumentService
         string workspaceId,
         long baseVersion,
         string documentJson,
-        CancellationToken cancellationToken);
+        CancellationToken cancellationToken,
+        NotesDocumentSaveIdentity? saveIdentity = null);
 }
 
 public sealed class NotesDocumentService : INotesDocumentService
@@ -42,7 +43,8 @@ public sealed class NotesDocumentService : INotesDocumentService
         string workspaceId,
         long baseVersion,
         string documentJson,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        NotesDocumentSaveIdentity? saveIdentity = null)
     {
         var current = await _repository.GetAsync(userId, workspaceId, cancellationToken);
         if (current is null)
@@ -56,19 +58,20 @@ public sealed class NotesDocumentService : INotesDocumentService
                 userId,
                 workspaceId,
                 documentJson,
-                cancellationToken);
+                cancellationToken,
+                saveIdentity);
             if (created is not null)
             {
                 return new NotesSaveResult(NotesSaveStatus.Saved, created);
             }
 
             var latestAfterRace = await _repository.GetAsync(userId, workspaceId, cancellationToken);
-            return new NotesSaveResult(NotesSaveStatus.Conflict, latestAfterRace);
+            return ResolveReplayOrConflict(latestAfterRace, baseVersion, saveIdentity);
         }
 
         if (current.Version != baseVersion)
         {
-            return new NotesSaveResult(NotesSaveStatus.Conflict, current);
+            return ResolveReplayOrConflict(current, baseVersion, saveIdentity);
         }
 
         var updated = await _repository.UpdateIfVersionMatchesAsync(
@@ -76,13 +79,22 @@ public sealed class NotesDocumentService : INotesDocumentService
             workspaceId,
             baseVersion,
             documentJson,
-            cancellationToken);
+            cancellationToken,
+            saveIdentity);
         if (updated is not null)
         {
             return new NotesSaveResult(NotesSaveStatus.Saved, updated);
         }
 
         var latest = await _repository.GetAsync(userId, workspaceId, cancellationToken);
-        return new NotesSaveResult(NotesSaveStatus.Conflict, latest ?? current);
+        return ResolveReplayOrConflict(latest ?? current, baseVersion, saveIdentity);
     }
+
+    private static NotesSaveResult ResolveReplayOrConflict(
+        NotesDocumentSnapshot? current,
+        long baseVersion,
+        NotesDocumentSaveIdentity? identity) =>
+        new(identity is not null && current is not null &&
+            baseVersion < long.MaxValue && current.Version == baseVersion + 1 &&
+            current.SaveIdentity == identity ? NotesSaveStatus.Saved : NotesSaveStatus.Conflict, current);
 }

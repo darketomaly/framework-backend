@@ -1,3 +1,5 @@
+using System.Security.Cryptography;
+using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 
@@ -282,6 +284,11 @@ public static class NotesDocumentApi
             });
         }
 
+        if (payload.SaveId == Guid.Empty)
+        {
+            return Results.BadRequest(new { error = "invalid_save_id", message = "saveId must be a non-empty UUID." });
+        }
+
         if (!NotesDocumentContracts.TryNormalizeWorkspaceId(
                 payload.WorkspaceId,
                 out var workspaceId,
@@ -337,7 +344,8 @@ public static class NotesDocumentApi
                 payload.BaseVersion.Value,
                 payload.Document.GetRawText(),
                 notesDocumentService,
-                cancellationToken);
+                cancellationToken,
+                CreateSaveIdentity(payload, authResult.User.Id, targetOwnerUserId, workspaceId, null));
         }
 
         if (!NotesSharingContracts.TryNormalizeScopeRootBoardId(
@@ -441,7 +449,8 @@ public static class NotesDocumentApi
                 workspaceId,
                 payload.BaseVersion.Value,
                 mergedDocument.ToJsonString(),
-                cancellationToken);
+                cancellationToken,
+                CreateSaveIdentity(payload, authResult.User.Id, targetOwnerUserId, workspaceId, scopeRootBoardId));
             if (saveResult.Status == NotesSaveStatus.Saved && saveResult.Current is not null)
             {
                 return BuildScopedSuccessResponse(
@@ -499,14 +508,16 @@ public static class NotesDocumentApi
         long baseVersion,
         string documentJson,
         INotesDocumentService notesDocumentService,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        NotesDocumentSaveIdentity? saveIdentity)
     {
         var saveResult = await notesDocumentService.SaveAsync(
             actorUserId,
             workspaceId,
             baseVersion,
             documentJson,
-            cancellationToken);
+            cancellationToken,
+            saveIdentity);
         if (saveResult.Status == NotesSaveStatus.Saved && saveResult.Current is not null)
         {
             var current = saveResult.Current;
@@ -524,6 +535,7 @@ public static class NotesDocumentApi
             return Results.Ok(new
             {
                 workspaceId = current.WorkspaceId,
+                saveId = current.SaveIdentity?.SaveId,
                 version = current.Version,
                 updatedAt = current.UpdatedAt.ToUniversalTime().ToString("O"),
                 document
@@ -574,6 +586,21 @@ public static class NotesDocumentApi
             statusCode: StatusCodes.Status409Conflict);
     }
 
+    private static NotesDocumentSaveIdentity? CreateSaveIdentity(
+        SaveNotesDocumentRequest payload,
+        long actorUserId,
+        long ownerUserId,
+        string workspaceId,
+        string? scopeRootBoardId)
+    {
+        if (payload.SaveId is not { } saveId) return null;
+        var fingerprint = SHA256.HashData(Encoding.UTF8.GetBytes(JsonSerializer.Serialize(new
+        {
+            ownerUserId, workspaceId, scopeRootBoardId, payload.BaseVersion, payload.Document
+        })));
+        return new NotesDocumentSaveIdentity(saveId, actorUserId, Convert.ToHexString(fingerprint));
+    }
+
     private static IResult BuildScopedSuccessResponse(
         NotesDocumentSnapshot savedSnapshot,
         long ownerUserId,
@@ -603,6 +630,7 @@ public static class NotesDocumentApi
         return Results.Ok(new
         {
             workspaceId = savedSnapshot.WorkspaceId,
+            saveId = savedSnapshot.SaveIdentity?.SaveId,
             ownerUserId,
             version = savedSnapshot.Version,
             updatedAt = savedSnapshot.UpdatedAt.ToUniversalTime().ToString("O"),

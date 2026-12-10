@@ -14,7 +14,10 @@ public sealed record NotesDocumentSnapshot(
     string WorkspaceId,
     long Version,
     string DocumentJson,
-    DateTimeOffset UpdatedAt);
+    DateTimeOffset UpdatedAt,
+    NotesDocumentSaveIdentity? SaveIdentity = null);
+
+public sealed record NotesDocumentSaveIdentity(Guid SaveId, long ActorUserId, string Fingerprint);
 
 public interface INotesDocumentRepository
 {
@@ -23,13 +26,15 @@ public interface INotesDocumentRepository
         long userId,
         string workspaceId,
         string documentJson,
-        CancellationToken cancellationToken);
+        CancellationToken cancellationToken,
+        NotesDocumentSaveIdentity? saveIdentity = null);
     Task<NotesDocumentSnapshot?> UpdateIfVersionMatchesAsync(
         long userId,
         string workspaceId,
         long expectedVersion,
         string documentJson,
-        CancellationToken cancellationToken);
+        CancellationToken cancellationToken,
+        NotesDocumentSaveIdentity? saveIdentity = null);
 }
 
 public sealed class PostgresNotesDocumentRepository : INotesDocumentRepository
@@ -50,7 +55,7 @@ public sealed class PostgresNotesDocumentRepository : INotesDocumentRepository
         {
             await using var command = new NpgsqlCommand(
                 $"""
-                 SELECT version, document::text, updated_at
+                 SELECT version, document::text, updated_at, save_id, save_actor_user_id, save_fingerprint
                  FROM {TableName}
                  WHERE user_id = @userId AND workspace_id = @workspaceId
                  LIMIT 1
@@ -79,7 +84,8 @@ public sealed class PostgresNotesDocumentRepository : INotesDocumentRepository
         long userId,
         string workspaceId,
         string documentJson,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        NotesDocumentSaveIdentity? saveIdentity = null)
     {
         await EnsureSchemaAsync(cancellationToken);
         await using var database = await OpenDatabaseConnectionOrThrow(cancellationToken);
@@ -88,15 +94,18 @@ public sealed class PostgresNotesDocumentRepository : INotesDocumentRepository
         {
             await using var command = new NpgsqlCommand(
                 $"""
-                 INSERT INTO {TableName} (user_id, workspace_id, version, document, updated_at, created_at)
-                 VALUES (@userId, @workspaceId, 1, CAST(@documentJson AS jsonb), NOW(), NOW())
+                 INSERT INTO {TableName} (user_id, workspace_id, version, document, updated_at, created_at,
+                     save_id, save_actor_user_id, save_fingerprint)
+                 VALUES (@userId, @workspaceId, 1, CAST(@documentJson AS jsonb), NOW(), NOW(),
+                     @saveId, @saveActorUserId, @saveFingerprint)
                  ON CONFLICT (user_id, workspace_id) DO NOTHING
-                 RETURNING version, document::text, updated_at
+                 RETURNING version, document::text, updated_at, save_id, save_actor_user_id, save_fingerprint
                  """,
                 database);
             command.Parameters.AddWithValue("userId", userId);
             command.Parameters.AddWithValue("workspaceId", workspaceId);
             command.Parameters.AddWithValue("documentJson", documentJson);
+            AddSaveIdentityParameters(command, saveIdentity);
 
             await using var reader = await command.ExecuteReaderAsync(cancellationToken);
             if (!await reader.ReadAsync(cancellationToken))
@@ -119,7 +128,8 @@ public sealed class PostgresNotesDocumentRepository : INotesDocumentRepository
         string workspaceId,
         long expectedVersion,
         string documentJson,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        NotesDocumentSaveIdentity? saveIdentity = null)
     {
         await EnsureSchemaAsync(cancellationToken);
         await using var database = await OpenDatabaseConnectionOrThrow(cancellationToken);
@@ -131,17 +141,21 @@ public sealed class PostgresNotesDocumentRepository : INotesDocumentRepository
                  UPDATE {TableName}
                  SET version = version + 1,
                      document = CAST(@documentJson AS jsonb),
-                     updated_at = NOW()
+                     updated_at = NOW(),
+                     save_id = @saveId,
+                     save_actor_user_id = @saveActorUserId,
+                     save_fingerprint = @saveFingerprint
                  WHERE user_id = @userId
                    AND workspace_id = @workspaceId
                    AND version = @expectedVersion
-                 RETURNING version, document::text, updated_at
+                 RETURNING version, document::text, updated_at, save_id, save_actor_user_id, save_fingerprint
                  """,
                 database);
             command.Parameters.AddWithValue("userId", userId);
             command.Parameters.AddWithValue("workspaceId", workspaceId);
             command.Parameters.AddWithValue("expectedVersion", expectedVersion);
             command.Parameters.AddWithValue("documentJson", documentJson);
+            AddSaveIdentityParameters(command, saveIdentity);
 
             await using var reader = await command.ExecuteReaderAsync(cancellationToken);
             if (!await reader.ReadAsync(cancellationToken))
@@ -166,7 +180,17 @@ public sealed class PostgresNotesDocumentRepository : INotesDocumentRepository
         var version = reader.GetInt64(0);
         var documentJson = reader.GetString(1);
         var updatedAt = reader.GetFieldValue<DateTimeOffset>(2);
-        return new NotesDocumentSnapshot(workspaceId, version, documentJson, updatedAt);
+        var saveIdentity = reader.IsDBNull(3) || reader.IsDBNull(4) || reader.IsDBNull(5)
+            ? null
+            : new NotesDocumentSaveIdentity(reader.GetGuid(3), reader.GetInt64(4), reader.GetString(5));
+        return new NotesDocumentSnapshot(workspaceId, version, documentJson, updatedAt, saveIdentity);
+    }
+
+    private static void AddSaveIdentityParameters(NpgsqlCommand command, NotesDocumentSaveIdentity? identity)
+    {
+        command.Parameters.AddWithValue("saveId", NpgsqlTypes.NpgsqlDbType.Uuid, (object?)identity?.SaveId ?? DBNull.Value);
+        command.Parameters.AddWithValue("saveActorUserId", NpgsqlTypes.NpgsqlDbType.Bigint, (object?)identity?.ActorUserId ?? DBNull.Value);
+        command.Parameters.AddWithValue("saveFingerprint", NpgsqlTypes.NpgsqlDbType.Text, (object?)identity?.Fingerprint ?? DBNull.Value);
     }
 
     private async Task EnsureSchemaAsync(CancellationToken cancellationToken)
@@ -199,6 +223,10 @@ public sealed class PostgresNotesDocumentRepository : INotesDocumentRepository
 
                  CREATE INDEX IF NOT EXISTS idx_{TableName}_updated_at
                      ON {TableName} (updated_at DESC);
+
+                 ALTER TABLE {TableName} ADD COLUMN IF NOT EXISTS save_id UUID;
+                 ALTER TABLE {TableName} ADD COLUMN IF NOT EXISTS save_actor_user_id BIGINT;
+                 ALTER TABLE {TableName} ADD COLUMN IF NOT EXISTS save_fingerprint TEXT;
                  """,
                 database);
             await command.ExecuteNonQueryAsync(cancellationToken);

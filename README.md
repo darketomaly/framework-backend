@@ -73,12 +73,17 @@ The backend now exposes account-scoped notes document persistence for `notes.dar
     - `workspaceId` (optional, defaults to `default`)
     - `ownerUserId` (optional): target owner account to write into for shared collaboration scope
     - `scopeRootBoardId` (optional): required for scoped collaboration writes; identifies writable subtree root
+    - `saveId` (optional, non-empty UUID): stable identity for one immutable save attempt; reuse it with identical payload/base/scope when retrying
     - `baseVersion` (required, non-negative integer)
     - `document` (required JSON object)
-  - Uses optimistic concurrency. If `baseVersion` is stale, returns `409` with:
+  - Success returns the committed `version`, document and `saveId` when supplied.
+  - Uses optimistic concurrency. An identical actor/payload-bound retry is acknowledged without another write only while the latest version is `baseVersion + 1`. The submitted document and normalized owner/workspace/scope/base are SHA-256 fingerprinted; one latest identity is stored atomically with each document mutation, not an unbounded receipt log.
+  - Otherwise a stale `baseVersion` returns `409` with:
     - `error: "version_conflict"`
     - `current: { workspaceId, version, updatedAt, document }`
   - Scoped writes enforce authorization and reject out-of-scope writes with `403`.
+  - Authorization is checked before replay detection. Changed payloads/different actors cannot reuse an identity, and revoked access cannot replay a previously accepted scoped write. If another write has advanced the document, even an earlier committed attempt returns 409 rather than overwriting it. Clients must retain unresolved edits and reconcile explicitly, not choose a winner from client timestamps.
+  - Legacy clients omitting `saveId` retain ordinary optimistic-concurrency behavior; they cannot use identity-based lost-response recovery.
 - `GET /v1/notes/realtime/session?workspaceId=default`
   - Requires authenticated session cookie.
   - Returns a typed realtime session envelope (`realtime.protocolVersion`, session metadata, and capability flags) for future cursor/caret presence transport.
@@ -131,6 +136,8 @@ Credentialed CORS for notes document endpoints is restricted to:
 - `https://darketomaly.com`
 - `https://notes.darketomaly.com`
 
+The auth/document CORS policies expose `Retry-After` so credentialed browser clients can honor server cooldowns.
+
 ### Database migration
 
 Apply the SQL migration file:
@@ -139,12 +146,18 @@ Apply the SQL migration file:
 - `src/Database/Migrations/20261201_notes_sharing_foundation.sql`
 - `src/Database/Migrations/20261206_notes_sharing_stage3_data_foundation.sql`
 - `src/Database/Migrations/20261207_notes_board_index_foundation.sql`
+- `src/Database/Migrations/20261211_notes_save_identity.sql`
 
-Rollback script for the sharing foundation migration:
+Matching rollback scripts:
 
 - `src/Database/Migrations/20261201_notes_sharing_foundation.rollback.sql`
 - `src/Database/Migrations/20261206_notes_sharing_stage3_data_foundation.rollback.sql`
 - `src/Database/Migrations/20261207_notes_board_index_foundation.rollback.sql`
+- `src/Database/Migrations/20261211_notes_save_identity.rollback.sql`
+
+The save-identity migration adds nullable `save_id UUID`, `save_actor_user_id BIGINT` and `save_fingerprint TEXT` columns to `notes_documents`; document JSON, versions and existing rows are unchanged. Runtime schema initialization mirrors the additions. Prefer retaining these additive columns when rolling back the app. Dropping them removes only replay metadata, not notes, and must happen after code requiring them is rolled back.
+
+Recovery tests: `dotnet test 'tests\framework-backend.Tests\framework-backend.Tests.csproj' --filter 'FullyQualifiedName~NotesDocumentApiTests|FullyQualifiedName~NotesShareGrantsApiTests'`. The optional real-PostgreSQL migration/concurrency case requires `DATABASE_URL` and `NOTES_TEST_DATABASE_URL` set to the same disposable database on `127.0.0.1`, with a `notes_save_test_` database-name prefix; otherwise it skips. Never point this test at Railway or an existing database. It verifies legacy-data preservation, eight concurrent identical requests committing once, later-write conflict and rollback/reapplication.
 
 ## Production rollout checklist (framework-site + framework-backend + notes)
 
@@ -162,7 +175,8 @@ Rollback script for the sharing foundation migration:
 2. Apply `src/Database/Migrations/20261201_notes_sharing_foundation.sql`.
 3. Apply `src/Database/Migrations/20261206_notes_sharing_stage3_data_foundation.sql`.
 4. Apply `src/Database/Migrations/20261207_notes_board_index_foundation.sql`.
-5. Deploy this backend and validate:
+5. Apply `src/Database/Migrations/20261211_notes_save_identity.sql`.
+6. Deploy this backend and validate:
    - `GET /v1/auth/session`
    - `GET /v1/notes/document?workspaceId=default`
    - `PUT /v1/notes/document`
@@ -170,18 +184,19 @@ Rollback script for the sharing foundation migration:
    - `GET /v1/notes/share/resolve-board-link?boardId=<boardId>`
    - `GET /v1/notes/share/user-suggestions?q=dark`
    - `GET /v1/notes/realtime/session?workspaceId=default`
-6. Deploy `framework-site` with matching `AUTH_SESSION_SECRET`.
-7. Deploy `notes`.
+7. Deploy `framework-site` with matching `AUTH_SESSION_SECRET`.
+8. Deploy `notes` after the backend: safe lost-response recovery requires its identity contract. The Notes request boundary uses 15-second header/body deadlines, eight transient attempts per cycle and Retry-After-aware full-jitter backoff. These changes do not provide refresh recovery for unacknowledged edits or cross-user live editing.
 
 ### Manual smoke test script
 
-1. Logged-out local notes persist across refresh.
-2. Login switches user to cloud-backed notes.
+1. Logged-out production visitors see the login-required screen with no private/local fallback content.
+2. Login loads cloud-backed notes; confirmed saves survive refresh.
 3. Authorized collaborator can open a board/title share link and read scoped content.
-4. Unauthorized account (or logged-out user) gets explicit no-access for that shared board link.
-5. Two open tabs stay in sync during edits.
-6. Second device/browser for same account sees same notes.
-7. Logout returns to local-only notes mode.
+4. Unauthorized authenticated accounts see no-access; logged-out visitors see login-required, preserving the shared link.
+5. Two same-origin tabs sync immediately with BroadcastChannel, or after successful saving with the bounded storage fallback.
+6. Retry one identical acknowledged `saveId`/base/payload and verify no second version increment; after a subsequent write, the old retry returns 409. Use an isolated test document.
+7. A second device/browser loads the same committed notes after refresh; cross-user live editing is not enabled yet.
+8. Logout hides private notes and disables editing/Home escape. Only localhost development origins use simulated authentication and isolated development storage.
 
 ### Observability checklist
 
@@ -194,7 +209,7 @@ Rollback script for the sharing foundation migration:
 
 1. If migration-related failures occur, roll back backend app version and keep schema (non-destructive additive migration).
 2. If endpoint behavior regresses, redeploy previous known-good backend image.
-3. If frontend sync path fails, roll back `notes` frontend; local persistence remains available.
+3. If frontend sync fails, roll back `notes` frontend. Production still requires authentication/cloud persistence; there is no local-notes fallback. Retain the additive save-identity columns unless performing a coordinated schema rollback.
 4. Keep `AUTH_SESSION_SECRET` stable during rollback to preserve active sessions.
 
 ## Installation

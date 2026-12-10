@@ -22,6 +22,7 @@ public class Program
                 policy.SetIsOriginAllowed(_ => true)
                       .AllowAnyHeader()
                       .AllowAnyMethod()
+                      .WithExposedHeaders("Retry-After")
                       .AllowCredentials();
             });
             options.AddPolicy(NotesDocumentApi.NotesCorsPolicyName, policy =>
@@ -29,6 +30,7 @@ public class Program
                 policy.WithOrigins(NotesDocumentApi.AllowedOrigins)
                       .AllowAnyHeader()
                       .AllowAnyMethod()
+                      .WithExposedHeaders("Retry-After")
                       .AllowCredentials();
             });
         });

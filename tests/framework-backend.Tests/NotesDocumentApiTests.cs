@@ -10,7 +10,7 @@ using Xunit;
 
 namespace framework_backend.Tests;
 
-public sealed class NotesDocumentApiTests
+public sealed partial class NotesDocumentApiTests
 {
     private const string SessionSecret = "test-session-secret-that-is-at-least-32-characters";
     private const string SessionCookieName = "darketomaly_session";
@@ -767,7 +767,7 @@ public sealed class NotesDocumentApiTests
         return await client.SendAsync(request);
     }
 
-    private static async Task<TestFixture> CreateFixtureAsync()
+    private static async Task<TestFixture> CreateFixtureAsync(INotesDocumentRepository? repository = null)
     {
         var builder = WebApplication.CreateBuilder();
         builder.WebHost.UseTestServer();
@@ -780,12 +780,13 @@ public sealed class NotesDocumentApiTests
                 policy.WithOrigins(NotesDocumentApi.AllowedOrigins)
                     .AllowAnyHeader()
                     .AllowAnyMethod()
+                    .WithExposedHeaders("Retry-After")
                     .AllowCredentials();
             });
         });
         builder.Services.AddSingleton<ISessionCookieAuthenticator>(
             new SessionCookieAuthenticator(new SessionCookieAuthOptions(SessionCookieName, SessionSecret)));
-        builder.Services.AddSingleton<INotesDocumentRepository>(inMemoryNotesRepository);
+        builder.Services.AddSingleton<INotesDocumentRepository>(repository ?? inMemoryNotesRepository);
         builder.Services.AddSingleton<INotesDocumentService, NotesDocumentService>();
         builder.Services.AddSingleton<INotesShareGrantRepository>(inMemoryShareGrantRepository);
         builder.Services.AddSingleton<INotesAuthorizationResolver, NotesAuthorizationResolver>();
@@ -874,7 +875,8 @@ public sealed class NotesDocumentApiTests
             long userId,
             string workspaceId,
             string documentJson,
-            CancellationToken cancellationToken)
+            CancellationToken cancellationToken,
+            NotesDocumentSaveIdentity? saveIdentity = null)
         {
             cancellationToken.ThrowIfCancellationRequested();
             lock (_lock)
@@ -889,7 +891,8 @@ public sealed class NotesDocumentApiTests
                     workspaceId,
                     Version: 1,
                     DocumentJson: documentJson,
-                    UpdatedAt: DateTimeOffset.UtcNow);
+                    UpdatedAt: DateTimeOffset.UtcNow,
+                    SaveIdentity: saveIdentity);
                 _documents[key] = snapshot;
                 return Task.FromResult<NotesDocumentSnapshot?>(snapshot);
             }
@@ -900,7 +903,8 @@ public sealed class NotesDocumentApiTests
             string workspaceId,
             long expectedVersion,
             string documentJson,
-            CancellationToken cancellationToken)
+            CancellationToken cancellationToken,
+            NotesDocumentSaveIdentity? saveIdentity = null)
         {
             cancellationToken.ThrowIfCancellationRequested();
             lock (_lock)
@@ -915,7 +919,8 @@ public sealed class NotesDocumentApiTests
                 {
                     Version = existing.Version + 1,
                     DocumentJson = documentJson,
-                    UpdatedAt = DateTimeOffset.UtcNow
+                    UpdatedAt = DateTimeOffset.UtcNow,
+                    SaveIdentity = saveIdentity
                 };
                 _documents[key] = updated;
                 return Task.FromResult<NotesDocumentSnapshot?>(updated);
@@ -1075,6 +1080,14 @@ public sealed class NotesDocumentApiTests
             lock (_lock)
             {
                 _grants.Add(grant);
+            }
+        }
+
+        public void RemoveGrants(long principalUserId)
+        {
+            lock (_lock)
+            {
+                _grants.RemoveAll(grant => grant.PrincipalUserId == principalUserId);
             }
         }
     }
