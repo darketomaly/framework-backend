@@ -13,6 +13,7 @@ public class Program
         builder.Services.AddSingleton<INotesDocumentService, NotesDocumentService>();
         builder.Services.AddSingleton<INotesBoardLinkRepository, PostgresNotesBoardLinkRepository>();
         builder.Services.AddSingleton<INotesShareGrantRepository, PostgresNotesShareGrantRepository>();
+        builder.Services.AddSingleton<INotesCollaboratorRepository, PostgresNotesCollaboratorRepository>();
         builder.Services.AddSingleton<INotesAuthorizationResolver, NotesAuthorizationResolver>();
         builder.Services.AddSingleton<INotesPublicUserLookupClient, GitHubNotesPublicUserLookupClient>();
         builder.Services.AddCors(options =>

@@ -103,9 +103,10 @@ The backend now exposes account-scoped notes document persistence for `notes.dar
   - Response shape: `{ grant }` where `grant` includes scope/role/principal profile fields and timestamps.
 - `GET /v1/notes/share/grants?workspaceId=<id>&boardId=<id>&ownerUserId=<id?>`
   - Requires authenticated session cookie.
-  - Lists active grants for a readable board scope.
+  - By default, lists active **direct** grants for a readable board scope; the existing response is unchanged.
   - `ownerUserId` is optional; when provided, the caller must have read access to that owner/scope (used by shared-link collaborators).
   - Response shape: `{ workspaceId, ownerUserId, boardId, grants[] }`.
+  - Opt in to effective direct/inherited collaborators with `&view=effective-v1`; see the contract below. Unknown/empty `view` values return `400 invalid_collaborator_view`.
 - `GET /v1/notes/share/resolve-board-link?boardId=<id>`
   - No authenticated session required.
   - Resolves canonical board-link context from backend index.
@@ -117,6 +118,56 @@ The backend now exposes account-scoped notes document persistence for `notes.dar
   - Requires authenticated session cookie.
   - Revokes an active grant by id (owner-managed only).
   - Response shape: `{ grant }` (revoked grant snapshot).
+
+### Indexed collaborator reads and effective contract
+
+`NotesCollaboratorRepository.cs` owns the grant-list read model; `NotesCollaboratorListingMapper.cs` owns direct/effective response mapping. One SQL statement reads authoritative `notes_board_index` ancestry, active grants and invitation status in the same committed snapshot. It probes document existence using only `user_id`/`workspace_id`; it never retrieves, deserializes or projects document JSON. Existing document/realtime authorization and owner-only grant mutations remain unchanged.
+
+The existing board-index migration/backfill **must be applied before deploying this reader**, and its transactional document trigger must remain enabled. Do not edit the index independently or disable/drop it while this backend is live. Missing SQL objects fail explicitly with `503 storage_unavailable`, never a full-document fallback. The trigger still rebuilds metadata on every document save; reducing that write cost is separate work. No new migration/index or document-schema change is introduced.
+
+`view=effective-v1` returns the typed `ListNotesEffectiveCollaboratorsResponseDto` in `NotesSharingContracts.cs`:
+
+```json
+{
+  "contractVersion": "notes-effective-collaborators.v1",
+  "workspaceId": "default",
+  "ownerUserId": 123,
+  "boardId": "child",
+  "canManageSharing": true,
+  "collaborators": [{
+    "principalUserId": 456,
+    "principalLogin": "octocat",
+    "principalAvatarUrl": null,
+    "effectiveRole": "editor",
+    "grants": [{
+      "grantId": "789",
+      "role": "editor",
+      "isInherited": true,
+      "grantingScope": { "boardId": "parent", "boardTitle": "Parent" },
+      "canManage": true
+    }]
+  }]
+}
+```
+
+Entries deduplicate by principal user ID, not login; overlapping access uses `editor` over `viewer`. The newest active grant's `updatedAt` (then grant ID) supplies the profile. Legacy missing logins/avatars remain `null`, never an invented GitHub identity. Sources remain separate: removing a direct grant does not remove another inherited source. Owners receive the actual grant ID and granting board for each source; revoke that ID with the existing DELETE endpoint, then refresh effective results. Non-owners receive no management controls/IDs (`canManageSharing`/`canManage` false, `grantId` null). `grantingScope` is null when that actor cannot read the ancestor; neither its ID nor title is exposed. Readable source scopes may be shown without implying management access.
+
+Revoked grants and grants linked to non-accepted invitations neither authorize listing nor appear in either response. No `view` means direct-only, including for current Notes clients; inherited avatars/manage-access wiring is deliberately left to Notes prompt 2C.2. Error bodies retain `{ error, message }` (`NotesSharingErrorResponseDto`): 401 unauthorized, 403 forbidden, 400 invalid board/view, 409 document not initialized, and 503 storage unavailable. Full owner/restricted-reader/empty/error examples live in `tests\framework-backend.Tests\Fixtures\notes-effective-collaborators.v1.json` and are checked against real API responses.
+
+**Isolated PostgreSQL evidence:** a disposable loopback PostgreSQL 17 fixture has 100 boards / 1,000 items (901 notes of 2,048 characters), ten effective grants, 5,000 revoked rows for the shared actor and 20,000 unrelated active grants. The selected document's PostgreSQL text representation is 1,903,091 bytes. Measurements exclude one-time document schema initialization:
+
+| Per listing | Before (owner / shared reader) | Indexed reader (both) |
+|---|---|---|
+| SQL statements | 2 / 3 | 1 |
+| Document-body reads / transferred bytes | 1 / 1,903,091 | 0 / 0 |
+| Grant rows returned by DB statements | 5 / 5,006 (5,001 authorization + 5 direct) | 10 active ancestor/direct rows |
+| Root-plan shared buffer hits, summed across statements | 10 / 420 | 17 |
+
+`EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON)` shows the old shared-principal query sequentially scanning all 25,010 grants, returning 5,001 including revoked rows. The new query uses `uq_notes_share_grants_active_scope_principal` for the ten active rows and `idx_notes_board_index_board_id` for the requested board. On this small fixture the planner also scans 100 metadata rows to join source scopes and one document-existence row; **not** document/TOAST content. Existing indexes suffice; no speculative index was added. All sampled data buffers were warm (zero physical reads); these are query/row-access measurements, not production network latency or a p95 promise.
+
+`PostgresCollaborators_QueryPlansAndAccess` captures actual API SQL through Npgsql tracing and emits plans/counts. It also executes that SQL under a transactional probe role granted only document identity columns, verifies it succeeds, and verifies reading `document` is denied. The companion real-PostgreSQL contract test covers owner/shared access, strongest roles/profile selection, hidden/readable ancestors, nullable legacy profiles, source invitation states, revoke/invite/role changes, cross-owner/workspace denial, hierarchy moves and deletion.
+
+Run the coupled unit cases with `dotnet test 'tests\framework-backend.Tests\framework-backend.Tests.csproj' --filter 'FullyQualifiedName~Notes'`. For the two database cases, explicitly set `DATABASE_URL` and `NOTES_TEST_DATABASE_URL` to the **same new disposable** `127.0.0.1` database with a `notes_save_test_` name, then run `dotnet test 'tests\framework-backend.Tests\framework-backend.Tests.csproj' --filter 'FullyQualifiedName~PostgresCollaborators_' --logger 'console;verbosity=detailed'`. They skip without that opt-in and require a fixture superuser to create/roll back the probe role. Never use Railway, credentials from production, or an existing database; dispose of the owned cluster afterward.
 
 ### Required environment variables for notes auth
 

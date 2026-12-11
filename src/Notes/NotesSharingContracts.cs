@@ -19,6 +19,9 @@ public static class NotesInvitationStatus
 
 public static class NotesSharingContracts
 {
+    public const string EffectiveCollaboratorsView = "effective-v1";
+    public const string EffectiveCollaboratorsContractVersion = "notes-effective-collaborators.v1";
+
     private static readonly Regex ScopeRootBoardIdPattern = new(
         "^[a-zA-Z0-9._-]{1,128}$",
         RegexOptions.Compiled | RegexOptions.CultureInvariant);
@@ -215,7 +218,7 @@ public sealed record NotesShareGrantDto(
     [property: JsonPropertyName("scopeRootBoardId")] string ScopeRootBoardId,
     [property: JsonPropertyName("role")] string Role,
     [property: JsonPropertyName("principalUserId")] long PrincipalUserId,
-    [property: JsonPropertyName("principalLogin")] string PrincipalLogin,
+    [property: JsonPropertyName("principalLogin")] string? PrincipalLogin,
     [property: JsonPropertyName("principalAvatarUrl")] string? PrincipalAvatarUrl,
     [property: JsonPropertyName("createdAt")] DateTimeOffset CreatedAt,
     [property: JsonPropertyName("updatedAt")] DateTimeOffset UpdatedAt,
@@ -226,6 +229,36 @@ public sealed record ListNotesShareGrantsResponseDto(
     [property: JsonPropertyName("ownerUserId")] long OwnerUserId,
     [property: JsonPropertyName("boardId")] string BoardId,
     [property: JsonPropertyName("grants")] IReadOnlyList<NotesShareGrantDto> Grants);
+
+public sealed record NotesCollaboratorGrantingScopeDto(
+    [property: JsonPropertyName("boardId")] string BoardId,
+    [property: JsonPropertyName("boardTitle")] string BoardTitle);
+
+public sealed record NotesEffectiveCollaboratorGrantDto(
+    [property: JsonPropertyName("grantId")] string? GrantId,
+    [property: JsonPropertyName("role")] string Role,
+    [property: JsonPropertyName("isInherited")] bool IsInherited,
+    [property: JsonPropertyName("grantingScope")] NotesCollaboratorGrantingScopeDto? GrantingScope,
+    [property: JsonPropertyName("canManage")] bool CanManage);
+
+public sealed record NotesEffectiveCollaboratorDto(
+    [property: JsonPropertyName("principalUserId")] long PrincipalUserId,
+    [property: JsonPropertyName("principalLogin")] string? PrincipalLogin,
+    [property: JsonPropertyName("principalAvatarUrl")] string? PrincipalAvatarUrl,
+    [property: JsonPropertyName("effectiveRole")] string EffectiveRole,
+    [property: JsonPropertyName("grants")] IReadOnlyList<NotesEffectiveCollaboratorGrantDto> Grants);
+
+public sealed record ListNotesEffectiveCollaboratorsResponseDto(
+    [property: JsonPropertyName("contractVersion")] string ContractVersion,
+    [property: JsonPropertyName("workspaceId")] string WorkspaceId,
+    [property: JsonPropertyName("ownerUserId")] long OwnerUserId,
+    [property: JsonPropertyName("boardId")] string BoardId,
+    [property: JsonPropertyName("canManageSharing")] bool CanManageSharing,
+    [property: JsonPropertyName("collaborators")] IReadOnlyList<NotesEffectiveCollaboratorDto> Collaborators);
+
+public sealed record NotesSharingErrorResponseDto(
+    [property: JsonPropertyName("error")] string Error,
+    [property: JsonPropertyName("message")] string Message);
 
 public sealed record CreateNotesShareGrantResponseDto(
     [property: JsonPropertyName("grant")] NotesShareGrantDto Grant);

@@ -10,7 +10,7 @@ using Xunit;
 
 namespace framework_backend.Tests;
 
-public sealed class NotesShareGrantsApiTests
+public sealed partial class NotesShareGrantsApiTests
 {
     private const string SessionSecret = "test-session-secret-that-is-at-least-32-characters";
     private const string SessionCookieName = "darketomaly_session";
@@ -428,7 +428,10 @@ public sealed class NotesShareGrantsApiTests
         return await client.SendAsync(request);
     }
 
-    private static async Task<TestFixture> CreateFixtureAsync()
+    private static async Task<TestFixture> CreateFixtureAsync(
+        INotesDocumentRepository? documentRepository = null,
+        INotesShareGrantRepository? grantRepository = null,
+        INotesCollaboratorRepository? collaboratorRepository = null)
     {
         var builder = WebApplication.CreateBuilder();
         builder.WebHost.UseTestServer();
@@ -449,9 +452,11 @@ public sealed class NotesShareGrantsApiTests
         });
         builder.Services.AddSingleton<ISessionCookieAuthenticator>(
             new SessionCookieAuthenticator(new SessionCookieAuthOptions(SessionCookieName, SessionSecret)));
-        builder.Services.AddSingleton<INotesDocumentRepository>(documents);
+        builder.Services.AddSingleton<INotesDocumentRepository>(documentRepository ?? documents);
         builder.Services.AddSingleton<INotesDocumentService, NotesDocumentService>();
-        builder.Services.AddSingleton<INotesShareGrantRepository>(grants);
+        builder.Services.AddSingleton<INotesShareGrantRepository>(grantRepository ?? grants);
+        builder.Services.AddSingleton<INotesCollaboratorRepository>(
+            collaboratorRepository ?? new InMemoryNotesCollaboratorRepository(documents, grants));
         builder.Services.AddSingleton<INotesAuthorizationResolver, NotesAuthorizationResolver>();
         builder.Services.AddSingleton<INotesPublicUserLookupClient>(lookup);
 

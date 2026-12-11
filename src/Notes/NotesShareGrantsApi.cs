@@ -19,31 +19,23 @@ public static class NotesShareGrantsApi
     private static async Task<IResult> HandleListShareGrants(
         HttpContext context,
         ISessionCookieAuthenticator sessionAuthenticator,
-        INotesDocumentService notesDocumentService,
-        INotesShareGrantRepository shareGrantRepository,
-        INotesAuthorizationResolver authorizationResolver,
+        INotesCollaboratorRepository collaboratorRepository,
         CancellationToken cancellationToken)
     {
         var authResult = sessionAuthenticator.Authenticate(context.Request);
         if (authResult.Status == SessionAuthenticationStatus.Misconfigured)
         {
             return Results.Json(
-                new
-                {
-                    error = "auth_not_configured",
-                    message = authResult.Message ?? "Session authentication is not configured."
-                },
+                new NotesSharingErrorResponseDto(
+                    "auth_not_configured", authResult.Message ?? "Session authentication is not configured."),
                 statusCode: StatusCodes.Status503ServiceUnavailable);
         }
 
         if (authResult.Status != SessionAuthenticationStatus.Authenticated || authResult.User is null)
         {
             return Results.Json(
-                new
-                {
-                    error = "unauthorized",
-                    message = "A valid authenticated session cookie is required."
-                },
+                new NotesSharingErrorResponseDto(
+                    "unauthorized", "A valid authenticated session cookie is required."),
                 statusCode: StatusCodes.Status401Unauthorized);
         }
 
@@ -55,11 +47,7 @@ public static class NotesShareGrantsApi
                 out var workspaceId,
                 out var workspaceError))
         {
-            return Results.BadRequest(new
-            {
-                error = "invalid_workspace_id",
-                message = workspaceError
-            });
+            return Results.BadRequest(new NotesSharingErrorResponseDto("invalid_workspace_id", workspaceError));
         }
 
         var rawBoardId = context.Request.Query.TryGetValue("boardId", out var boardValues)
@@ -70,12 +58,13 @@ public static class NotesShareGrantsApi
                 out var boardId,
                 out var boardError))
         {
-            return Results.BadRequest(new
-            {
-                error = "invalid_board_id",
-                message = boardError
-            });
+            return Results.BadRequest(new NotesSharingErrorResponseDto("invalid_board_id", boardError));
         }
+
+        var view = context.Request.Query.TryGetValue("view", out var viewValues) ? viewValues.ToString() : null;
+        if (view is not null && view != NotesSharingContracts.EffectiveCollaboratorsView)
+            return Results.BadRequest(new NotesSharingErrorResponseDto(
+                "invalid_collaborator_view", "view must be effective-v1 when provided."));
 
         var actorUserId = authResult.User.Id;
         if (!TryResolveTargetOwnerUserId(
@@ -86,97 +75,45 @@ public static class NotesShareGrantsApi
                 out var targetOwnerUserId,
                 out var ownerUserIdError))
         {
-            return Results.BadRequest(new
-            {
-                error = "invalid_owner_user_id",
-                message = ownerUserIdError
-            });
+            return Results.BadRequest(new NotesSharingErrorResponseDto("invalid_owner_user_id", ownerUserIdError));
         }
 
         try
         {
-            var current = await notesDocumentService.GetCurrentAsync(
-                targetOwnerUserId,
-                workspaceId,
-                cancellationToken);
-            if (current is null)
+            var listing = await collaboratorRepository.GetForBoardAsync(
+                targetOwnerUserId, workspaceId, boardId, actorUserId, cancellationToken);
+            if (!listing.DocumentExists)
             {
                 return Results.Json(
-                    new
-                    {
-                        error = "document_not_initialized",
-                        message = "A cloud document must exist before managing sharing grants."
-                    },
+                    new NotesSharingErrorResponseDto(
+                        "document_not_initialized", "A cloud document must exist before managing sharing grants."),
                     statusCode: StatusCodes.Status409Conflict);
             }
 
-            if (!TryEnsureBoardScopeExists(current.DocumentJson, boardId, out var boardScopeError))
+            if (!listing.BoardExists)
             {
-                return Results.BadRequest(new
-                {
-                    error = "invalid_board_id",
-                    message = boardScopeError
-                });
+                return Results.BadRequest(new NotesSharingErrorResponseDto(
+                    "invalid_board_id", "scopeRootBoardId must reference an existing board in the current document."));
             }
 
-            if (targetOwnerUserId != actorUserId)
+            if (!listing.CanRead)
             {
-                if (!TryParseDocumentJson(current.DocumentJson, out var currentDocumentElement))
-                {
-                    return Results.Json(
-                        new
-                        {
-                            error = "invalid_stored_document",
-                            message = "Stored document payload is invalid JSON."
-                        },
-                        statusCode: StatusCodes.Status500InternalServerError);
-                }
-
-                var principalGrants = await shareGrantRepository.ListForPrincipalAsync(
-                    ownerUserId: targetOwnerUserId,
-                    workspaceId: workspaceId,
-                    principalUserId: actorUserId,
-                    cancellationToken: cancellationToken);
-                var accessDecision = authorizationResolver.ResolveAccess(new NotesAccessRequest(
-                    OwnerUserId: targetOwnerUserId,
-                    ActorUserId: actorUserId,
-                    WorkspaceId: workspaceId,
-                    RequestedBoardId: boardId,
-                    DocumentTree: currentDocumentElement,
-                    Grants: principalGrants));
-                if (!accessDecision.CanRead)
-                {
-                    return Results.Json(
-                        new
-                        {
-                            error = "forbidden",
-                            message = "You do not have read access to that board scope."
-                        },
-                        statusCode: StatusCodes.Status403Forbidden);
-                }
+                return Results.Json(new NotesSharingErrorResponseDto(
+                    "forbidden", "You do not have read access to that board scope."),
+                    statusCode: StatusCodes.Status403Forbidden);
             }
 
-            var grants = await shareGrantRepository.ListActiveForScopeAsync(
-                ownerUserId: targetOwnerUserId,
-                workspaceId: workspaceId,
-                scopeRootBoardId: boardId,
-                cancellationToken: cancellationToken);
-
-            return Results.Ok(new ListNotesShareGrantsResponseDto(
-                WorkspaceId: workspaceId,
-                OwnerUserId: targetOwnerUserId,
-                BoardId: boardId,
-                Grants: grants.Select(ToShareGrantDto).ToArray()));
+            return view is null
+                ? Results.Ok(NotesCollaboratorListingMapper.ToDirectResponse(
+                    listing, targetOwnerUserId, workspaceId, boardId))
+                : Results.Ok(NotesCollaboratorListingMapper.ToEffectiveResponse(
+                    listing, targetOwnerUserId, workspaceId, boardId, actorUserId));
         }
         catch (NotesRepositoryUnavailableException exception)
         {
             Console.WriteLine($"[NotesShareGrantsApi] GET failed: {exception.Message}");
             return Results.Json(
-                new
-                {
-                    error = "storage_unavailable",
-                    message = "Notes storage is unavailable right now."
-                },
+                new NotesSharingErrorResponseDto("storage_unavailable", "Notes storage is unavailable right now."),
                 statusCode: StatusCodes.Status503ServiceUnavailable);
         }
     }
@@ -492,21 +429,6 @@ public static class NotesShareGrantsApi
 
         ownerUserId = parsedOwnerUserId;
         return true;
-    }
-
-    private static bool TryParseDocumentJson(string documentJson, out JsonElement document)
-    {
-        document = default;
-        try
-        {
-            using var parsedDocument = JsonDocument.Parse(documentJson);
-            document = parsedDocument.RootElement.Clone();
-            return true;
-        }
-        catch (JsonException)
-        {
-            return false;
-        }
     }
 
     private static NotesShareGrantDto ToShareGrantDto(NotesShareGrantRecord grant)

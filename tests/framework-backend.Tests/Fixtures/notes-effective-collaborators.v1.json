@@ -1,0 +1,167 @@
+{
+  "owner": {
+    "contractVersion": "notes-effective-collaborators.v1",
+    "workspaceId": "sharing-test",
+    "ownerUserId": 98101,
+    "boardId": "board-99",
+    "canManageSharing": true,
+    "collaborators": [
+      {
+        "principalUserId": 98102,
+        "principalLogin": "fixture-reader",
+        "principalAvatarUrl": null,
+        "effectiveRole": "viewer",
+        "grants": [
+          {
+            "grantId": "60001",
+            "role": "viewer",
+            "isInherited": false,
+            "grantingScope": { "boardId": "board-99", "boardTitle": "Board 99" },
+            "canManage": true
+          }
+        ]
+      },
+      {
+        "principalUserId": 98103,
+        "principalLogin": "octocat",
+        "principalAvatarUrl": "https://avatars.githubusercontent.com/u/98103",
+        "effectiveRole": "editor",
+        "grants": [
+          {
+            "grantId": "60003",
+            "role": "viewer",
+            "isInherited": false,
+            "grantingScope": { "boardId": "board-99", "boardTitle": "Board 99" },
+            "canManage": true
+          },
+          {
+            "grantId": "60002",
+            "role": "editor",
+            "isInherited": true,
+            "grantingScope": { "boardId": "board-0", "boardTitle": "Board 0" },
+            "canManage": true
+          },
+          {
+            "grantId": "60004",
+            "role": "viewer",
+            "isInherited": true,
+            "grantingScope": { "boardId": "board-49", "boardTitle": "Board 49" },
+            "canManage": true
+          }
+        ]
+      }
+    ]
+  },
+  "reader": {
+    "contractVersion": "notes-effective-collaborators.v1",
+    "workspaceId": "sharing-test",
+    "ownerUserId": 98101,
+    "boardId": "board-99",
+    "canManageSharing": false,
+    "collaborators": [
+      {
+        "principalUserId": 98102,
+        "principalLogin": "fixture-reader",
+        "principalAvatarUrl": null,
+        "effectiveRole": "viewer",
+        "grants": [
+          {
+            "grantId": null,
+            "role": "viewer",
+            "isInherited": false,
+            "grantingScope": { "boardId": "board-99", "boardTitle": "Board 99" },
+            "canManage": false
+          }
+        ]
+      },
+      {
+        "principalUserId": 98103,
+        "principalLogin": "octocat",
+        "principalAvatarUrl": "https://avatars.githubusercontent.com/u/98103",
+        "effectiveRole": "editor",
+        "grants": [
+          {
+            "grantId": null,
+            "role": "viewer",
+            "isInherited": false,
+            "grantingScope": { "boardId": "board-99", "boardTitle": "Board 99" },
+            "canManage": false
+          },
+          {
+            "grantId": null,
+            "role": "editor",
+            "isInherited": true,
+            "grantingScope": null,
+            "canManage": false
+          },
+          {
+            "grantId": null,
+            "role": "viewer",
+            "isInherited": true,
+            "grantingScope": null,
+            "canManage": false
+          }
+        ]
+      }
+    ]
+  },
+  "empty": {
+    "contractVersion": "notes-effective-collaborators.v1",
+    "workspaceId": "sharing-test",
+    "ownerUserId": 98101,
+    "boardId": "board-1",
+    "canManageSharing": true,
+    "collaborators": []
+  },
+  "errors": [
+    {
+      "actorUserId": null,
+      "querySuffix": "",
+      "statusCode": 401,
+      "response": {
+        "error": "unauthorized",
+        "message": "A valid authenticated session cookie is required."
+      }
+    },
+    {
+      "actorUserId": 98999,
+      "querySuffix": "",
+      "statusCode": 403,
+      "response": {
+        "error": "forbidden",
+        "message": "You do not have read access to that board scope."
+      }
+    },
+    {
+      "actorUserId": 98101,
+      "querySuffix": "&boardId=missing",
+      "statusCode": 400,
+      "response": {
+        "error": "invalid_board_id",
+        "message": "scopeRootBoardId must reference an existing board in the current document."
+      }
+    },
+    {
+      "actorUserId": 98101,
+      "querySuffix": "&workspaceId=empty",
+      "statusCode": 409,
+      "response": {
+        "error": "document_not_initialized",
+        "message": "A cloud document must exist before managing sharing grants."
+      }
+    },
+    {
+      "actorUserId": 98101,
+      "querySuffix": "&view=effective-v2",
+      "statusCode": 400,
+      "response": {
+        "error": "invalid_collaborator_view",
+        "message": "view must be effective-v1 when provided."
+      }
+    }
+  ],
+  "storageUnavailable": {
+    "error": "storage_unavailable",
+    "message": "Notes storage is unavailable right now."
+  }
+}
