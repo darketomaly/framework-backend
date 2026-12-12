@@ -65,7 +65,6 @@ public class Program
         Redirects.Configure(app);
         ContactEmail.Configure(app);
         WordGenerator.Configure(app);
-        WtTextGenerator.Configure(app);
         SessionAuthApi.Configure(app);
         NotesDocumentApi.Configure(app);
         NotesRealtimeSessionApi.Configure(app);
