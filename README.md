@@ -1,4 +1,4 @@
-# Discord bot
+# Discord bot, website integrations and Notes API
 
 ## Guild-specific bot profile on startup
 
@@ -152,7 +152,7 @@ The existing board-index migration/backfill **must be applied before deploying t
 
 Entries deduplicate by principal user ID, not login; overlapping access uses `editor` over `viewer`. The newest active grant's `updatedAt` (then grant ID) supplies the profile. Legacy missing logins/avatars remain `null`, never an invented GitHub identity. Sources remain separate: removing a direct grant does not remove another inherited source. Owners receive the actual grant ID and granting board for each source; revoke that ID with the existing DELETE endpoint, then refresh effective results. Non-owners receive no management controls/IDs (`canManageSharing`/`canManage` false, `grantId` null). `grantingScope` is null when that actor cannot read the ancestor; neither its ID nor title is exposed. Readable source scopes may be shown without implying management access.
 
-Revoked grants and grants linked to non-accepted invitations neither authorize listing nor appear in either response. No `view` means direct-only; Notes 2C.2 now opts into effective listing for inherited avatars and granting-source management. Error bodies retain `{ error, message }` (`NotesSharingErrorResponseDto`): 401 unauthorized, 403 forbidden, 400 invalid board/view, 409 document not initialized, and 503 storage unavailable. Full owner/restricted-reader/empty/error examples live in `tests\framework-backend.Tests\Fixtures\notes-effective-collaborators.v1.json` and are checked against real API responses.
+Revoked grants and grants linked to non-accepted invitations neither authorize listing nor appear in either response. No `view` means direct-only; Notes opts into effective listing for inherited avatars and granting-source management. Error bodies retain `{ error, message }` (`NotesSharingErrorResponseDto`): 401 unauthorized, 403 forbidden, 400 invalid board/view, 409 document not initialized, and 503 storage unavailable. Full owner/restricted-reader/empty/error examples live in `tests\framework-backend.Tests\Fixtures\notes-effective-collaborators.v1.json` and are checked against real API responses.
 
 **Isolated PostgreSQL evidence:** a disposable loopback PostgreSQL 17 fixture has 100 boards / 1,000 items (901 notes of 2,048 characters), ten effective grants, 5,000 revoked rows for the shared actor and 20,000 unrelated active grants. The selected document's PostgreSQL text representation is 1,903,091 bytes. Measurements exclude one-time document schema initialization:
 
@@ -167,11 +167,11 @@ Revoked grants and grants linked to non-accepted invitations neither authorize l
 
 `PostgresCollaborators_QueryPlansAndAccess` captures actual API SQL through Npgsql tracing and emits plans/counts. It also executes that SQL under a transactional probe role granted only document identity columns, verifies it succeeds, and verifies reading `document` is denied. The companion real-PostgreSQL contract test covers owner/shared access, strongest roles/profile selection, hidden/readable ancestors, nullable legacy profiles, source invitation states, revoke/invite/role changes, cross-owner/workspace denial, hierarchy moves and deletion.
 
-Run the coupled unit cases with `dotnet test 'tests\framework-backend.Tests\framework-backend.Tests.csproj' --filter 'FullyQualifiedName~Notes'`. For the two database cases, explicitly set `DATABASE_URL` and `NOTES_TEST_DATABASE_URL` to the **same new disposable** `127.0.0.1` database with a `notes_save_test_` name, then run `dotnet test 'tests\framework-backend.Tests\framework-backend.Tests.csproj' --filter 'FullyQualifiedName~PostgresCollaborators_' --logger 'console;verbosity=detailed'`. They skip without that opt-in and require a fixture superuser to create/roll back the probe role. Never use Railway, credentials from production, or an existing database; dispose of the owned cluster afterward.
+Run the coupled unit cases with `dotnet test 'tests\framework-backend.Tests\framework-backend.Tests.csproj' --filter 'FullyQualifiedName~Notes'` after clearing production connection variables as described in [Safe backend verification](#safe-backend-verification). For the two database cases, explicitly set `DATABASE_URL` and `NOTES_TEST_DATABASE_URL` to the **same new disposable** `127.0.0.1` database with a `notes_save_test_` name, then run `dotnet test 'tests\framework-backend.Tests\framework-backend.Tests.csproj' --filter 'FullyQualifiedName~PostgresCollaborators_' --logger 'console;verbosity=detailed'`. They skip without that opt-in and require a fixture superuser to create/roll back the probe role. Never use Railway, credentials from production, or an existing database; dispose of the owned cluster afterward.
 
-### Authorized private assets (2E.1)
+### Authorized private assets
 
-**Backend foundation and Notes 2E.2 integration are implemented locally; the operator reports the Railway bucket provisioned, the asset migration applied and basic production testing successful.** Automated verification uses isolated local services, not that deployment; its credentials, enabled setting and provider/Linux behavior have not been independently verified. The selected provider is a private Railway S3-compatible bucket in the existing project, accessed only by the backend. Notes can now create finalized references behind its separate readiness flag; legacy data-URL migration/recovery remains 2E.3.
+The backend supports authenticated private assets in a Railway S3-compatible bucket, accessed only by the backend. Notes can create finalized references behind its separate readiness flag; legacy data-URL bulk migration/recovery remains separate work. Deployment configuration, provider/Linux behavior and coordinated backup readiness must be verified against the actual environment; isolated local tests do not establish those guarantees.
 
 `src\Notes\Assets` separates contracts/configuration, bounded raster validation, concurrency leases, S3 I/O, PostgreSQL reservations, current-reference authorization, document attachment validation, service orchestration and HTTP endpoints. There is no production filesystem, memory-store or data-URL fallback.
 
@@ -234,29 +234,27 @@ Reads are `private, no-store`; bytes use fixed validated raster MIME, `nosniff` 
 
 No object deletion, orphan collection or bucket expiry rule is enabled. Expired/unreferenced reservations still count toward retained-byte quota because bytes may exist after a lost acknowledgement. Finalized assets and metadata remain available for retained document backups. The matching rollback intentionally retains the table/data; it is an application rollback, **not** destructive storage cleanup or a document downgrade.
 
-Before enabling production or 2E.2 rollout, obtain provisioning/secret/billing approval, verify actual private Railway PUT/GET/retry behavior and the deployed Linux decoder, and establish independent object backup plus coordinated database/object restore. Preserve object keys, MIME, length and SHA-256; verify every restored document reference against restored metadata/bytes. Database backups alone are insufficient. Do not retire bytes/metadata before all referencing backups expire, and do not roll back to a reader that drops asset references after 2E.2. Further production data migration or cleanup requires separate operational authorization; 2E.3 supplies the resumable migration/recovery rehearsal.
+Before enabling private uploads or relying on asset-only content, obtain provisioning/secret/billing approval, verify actual private Railway PUT/GET/retry behavior and the deployed Linux decoder, and establish independent object backup plus coordinated database/object restore. Preserve object keys, MIME, length and SHA-256; verify every restored document reference against restored metadata/bytes. Database backups alone are insufficient. Do not retire bytes/metadata before all referencing backups expire, and do not roll back to a reader that drops asset references. Further production data migration or cleanup requires separate operational authorization and a resumable migration/recovery rehearsal.
 
 The operator reports daily PostgreSQL backups retained for six days. Expiration of those backup snapshots is expected; it is not an image-deletion rule. Railway volume/database schedules do **not** back up bucket objects, and Railway provides no automatic bucket backup schedule. Independent object copies need a separately managed job/destination, such as separate private storage or an encrypted backup on another machine; no additional Railway environment is required for that. Retain historical objects rather than propagating source deletions, and verify a coordinated restore before relying on asset-only production content. Never apply bucket expiration rules to the application's `notes/v1/` objects.
 
-#### Notes 2E.2 deployment and controlled smoke
+#### Private-asset deployment and controlled smoke
 
 The canonical document is now schema **2**, adding optional image `assetId` and group `backgroundAssetId`. The frontend's explicit 1-to-2 migration preserves legacy originals without uploading/removing them; there is **no new SQL migration**. Shared subtree saves advance the full owner document's schema without replacing outside content. Both owner and scoped writes reject schema-1/missing-version overwrites of schema-2 documents with **400 `unsupported_document_version`**, while normal current-schema writes, CAS conflicts and exact save replays retain their behavior. Deploy this backend protection before the new frontend.
 
 1. Deploy the backend changes with the already-applied asset migration, complete private S3 configuration and `NotesAssets__Enabled=true`. No S3 credentials belong in the Notes service.
-2. Set **`PUBLIC_NOTES_PRIVATE_ASSETS_ENABLED=true` on the Notes service before its build**, then rebuild/deploy Notes. This is a public readiness boolean, not a secret or runtime-only switch. It defaults off; localhost always stays on isolated legacy data URLs. Disabling it in a rebuilt schema-2-capable application stops new private uploads but still renders/preserves existing references. Do not roll back to the pre-2E.2 reader.
+2. Set **`PUBLIC_NOTES_PRIVATE_ASSETS_ENABLED=true` on the Notes service before its build**, then rebuild/deploy Notes. This is a public readiness boolean, not a secret or runtime-only switch. It defaults off; localhost always stays on isolated legacy data URLs. Disabling it in a rebuilt schema-2-capable application stops new private uploads but still renders/preserves existing references. Do not roll back to a reader without asset-reference support.
 3. Sign in through the real standalone/iframe application using a disposable board and small PNG/JPEG. Add an image and replace a group background, wait for **Saved**, then reload. Inspect that reserve/raw upload/finalize precede the reference save, that document JSON contains stable IDs rather than new data URLs/Blob/presigned URLs, and that later note edits do not upload the same bytes again.
 4. Duplicate/resize/move the image and use undo/redo; verify reload. With a separate legitimately invited viewer/editor, verify authorized shared reads and editor upload, viewer mutation denial, and denied reads after revocation plus refresh. Exercise a controlled failed request/Retry and navigation/Cancel during an upload: one identity/item must survive retry, and late completion must not attach in another board.
 5. Record actual Railway object retention/readback and deployed-Linux decoding evidence. Establish independent object copies and rehearse coordinated database/object recovery before trusting asset-only production content. Database snapshot schedules alone do not supply that protection.
 
-Upload finalization is not a document acknowledgement: new references are not remotely readable until committed. Notes uses a scoped in-memory File preview until its covering save acknowledgement, then credentialed Blob reads. Other tabs receiving an unsaved reference may need Retry/revisit after commit. No live collaboration transport, persistent draft/outbox, legacy bulk migration or orphan deletion is enabled by 2E.2. The authenticated production smoke remains operator-run; local mocked results are not provider/deployment verification.
+Upload finalization is not a document acknowledgement: new references are not remotely readable until committed. Notes uses a scoped in-memory File preview until its covering save acknowledgement, then credentialed Blob reads. Other tabs receiving an unsaved reference may need Retry/revisit after commit. No live collaboration transport, persistent draft/outbox, legacy bulk migration or orphan deletion is enabled. The authenticated production smoke remains operator-run; local mocked results are not provider/deployment verification.
 
 #### Isolated verification
 
-**42 asset cases pass**, including actual S3 SDK requests against a restartable loopback filesystem-backed **test fixture**, lost-response retry, full pixel/frame/encoded-GIF-bound validation, exact quotas, creator-to-viewer metadata transitions, shared/current-reference denials, private-reference attachment rejection (including the original uploader after a private move), held-read revocation/moves and slow HTTP-delivery leases. Seven additional cases verify upload/finalize denial after a mid-request revocation or demotion, same-identity retry after edit access is restored, single-write lease release, and credentialed upload preflight for the two permitted Notes origins versus an untrusted origin. Two cases use actual disposable PostgreSQL for concurrent reservations, retention-preserving rollback and metadata/document/object survival across service restarts. This is not a production filesystem adapter or proof of actual Railway durability.
+Asset tests cover actual S3 SDK requests against a restartable loopback filesystem-backed **test fixture**, lost-response retry, pixel/frame/encoded-GIF bounds, quotas, current-reference authorization, private moves, held-read revocation, upload/finalize permission changes, HTTP-delivery leases and credentialed preflight. Optional PostgreSQL cases cover concurrent reservations, retention-preserving rollback and metadata/document/object survival across service restarts. These fixtures are not production adapters or proof of Railway durability.
 
-Run `dotnet test 'tests\framework-backend.Tests\framework-backend.Tests.csproj' --filter 'FullyQualifiedName~Asset'`. The two database cases require `DATABASE_URL` and `NOTES_TEST_DATABASE_URL` set to the same **new disposable loopback** database with a `notes_save_test_` name; never use production or an existing database. The complete backend suite passes **110 cases with five PostgreSQL skips**; all five skipped cases pass separately, each against its own fresh database, for **115 distinct verified cases**. The comprehensive recheck also passes **260 Notes unit tests**, **112 single-worker Edge browser cases**, the isolated collaboration proof and its 150 KiB gzip budget, the standalone Notes TypeScript check, and both Notes/site Astro builds. Owned database/mock/browser services are stopped after verification. Linux Release publishing previously succeeded and contained `libSkiaSharp.so`, SkiaSharp and the S3 SDK; actual deployment/provider verification remains a rollout gate, not a claim made by these local tests.
-
-For 2E.2, the backend recheck passes **115 cases with five explicit PostgreSQL skips**, including five new API cases for shared schema propagation, retained outside content, current-client saves and owner/scoped rejection of older or missing versions. The previously verified database scenarios were not reprovisioned in 2E.2. Notes also passes its standalone TypeScript check, 284 unit cases, all 112 existing browser regressions and focused new private-asset/gate coverage. These results remain separate from the authenticated production smoke above.
+Run `dotnet test 'tests\framework-backend.Tests\framework-backend.Tests.csproj' --filter 'FullyQualifiedName~Asset'` after clearing production connection variables as described in [Safe backend verification](#safe-backend-verification). Database cases require `DATABASE_URL` and `NOTES_TEST_DATABASE_URL` set to the same **new disposable loopback** database with a `notes_save_test_` name; otherwise they skip. Never use production or an existing database. Use the current runner output rather than historical handoff counts; Notes/site checks and production smoke are separate validations.
 
 ### Required environment variables for notes auth
 
@@ -280,26 +278,53 @@ The auth/document CORS policies expose `Retry-After` so credentialed browser cli
 
 ### Database migration
 
-Apply the SQL migration file:
+The SQL in `src\Database\Migrations` remains the ordered installation/upgrade contract, not obsolete handoff material. Apply only pending migrations through the authorized migration process:
 
-- `src/Database/Migrations/20261130_notes_documents.sql`
-- `src/Database/Migrations/20261201_notes_sharing_foundation.sql`
-- `src/Database/Migrations/20261206_notes_sharing_stage3_data_foundation.sql`
-- `src/Database/Migrations/20261207_notes_board_index_foundation.sql`
-- `src/Database/Migrations/20261211_notes_save_identity.sql`
-- `src\Database\Migrations\20261212_notes_assets.sql` (before enabling private assets)
+| Order | SQL file | Runtime/schema consumers | SQL execution consumers |
+|---|---|---|---|
+| 1 | `20261130_notes_documents.sql` | `PostgresNotesDocumentRepository` supports document, sharing and realtime APIs; the board-index migration references its document primary key | Manual deployment; sharing fixture and save regression below. Runtime `EnsureSchemaAsync` mirrors this schema rather than reading the file |
+| 2 | `20261201_notes_sharing_foundation.sql` | `PostgresNotesShareGrantRepository` and `PostgresNotesCollaboratorRepository` read grants and join invitation status for authorization/listing; grant mutations use the same tables | Manual deployment; sharing fixture. No runtime file loader or sharing-schema bootstrap |
+| 3 | `20261206_notes_sharing_stage3_data_foundation.sql` | `PostgresNotesShareGrantRepository` uses profile/audit columns for create/list/revoke; `PostgresNotesCollaboratorRepository` reads collaborator profiles | Manual deployment; sharing fixture. Requires the sharing foundation |
+| 4 | `20261207_notes_board_index_foundation.sql` | `PostgresNotesBoardLinkRepository` and `PostgresNotesCollaboratorRepository`; the document-save trigger maintains their ancestry/title index | Manual deployment/backfill; sharing fixture. Requires the document foundation; no runtime index bootstrap |
+| 5 | `20261211_notes_save_identity.sql` | `PostgresNotesDocumentRepository` reads/writes receipts used by `NotesDocumentService` replay checks and `NotesDocumentApi` save identities | Manual deployment; sharing fixture and save regression. Requires the document foundation; runtime `EnsureSchemaAsync` mirrors these additions rather than reading the file |
+| 6 | `20261212_notes_assets.sql` | `PostgresNotesAssetRepository` supports `NotesAssetService`, `NotesAssetsApi` and document-reference validation | Manual deployment; runtime `EnsureSchemaAsync` reads the embedded resource; asset PostgreSQL tests exercise that bootstrap through the repository. The SQL table is independent; API authorization still requires document/share services |
 
-Matching rollback scripts:
+The execution consumers named above are existing tests, not a migration runner:
 
-- `src/Database/Migrations/20261201_notes_sharing_foundation.rollback.sql`
-- `src/Database/Migrations/20261206_notes_sharing_stage3_data_foundation.rollback.sql`
-- `src/Database/Migrations/20261207_notes_board_index_foundation.rollback.sql`
-- `src/Database/Migrations/20261211_notes_save_identity.rollback.sql`
-- `src\Database\Migrations\20261212_notes_assets.rollback.sql` (retains asset metadata and bytes)
+- **Sharing fixture:** `NotesShareGrantsApiTests.SeedSharingDatabaseAsync` in `tests\framework-backend.Tests\NotesCollaboratorPostgresTests.cs` reads and executes files 1–5. Its callers are `PostgresCollaborators_QueryPlansAndAccess` in the same file and `PostgresCollaborators_EffectiveContractPrivacyAndGrantLifecycle` in `NotesEffectiveCollaboratorPostgresTests.cs`.
+- **Save regression:** `NotesDocumentApiTests.PostgresSaveIdentity_MigratesLegacyDataAndDeduplicatesRacingRequests` in `tests\framework-backend.Tests\NotesDocumentSaveRecoveryTests.cs` reads and executes the document foundation, save-identity forward migration and save-identity rollback.
+- **Asset PostgreSQL tests:** `NotesShareGrantsApiTests.Asset_Postgres_AtomicallyReservesQuotaAndRetainsExpiredAndRollbackData` and `Asset_RealPostgresAndS3Sdk_RestartPreservesFinalizedAuthorizedBytes` in `tests\framework-backend.Tests\NotesAssetsPostgresTests.cs` initialize assets through `PostgresNotesAssetRepository`; the first also reads and executes the asset rollback.
+
+Runtime document initialization mirrors the document/save-identity additions. The asset repository **embeds and executes** `20261212_notes_assets.sql` as `framework_backend.NotesAssetsSchema.sql`; retain both that source and its project resource declaration. Sharing and board-index SQL must be applied explicitly before deploying their readers. The board-index backfill updates existing documents, so do not rerun it as a routine startup or cleanup step. Schema-2 frontend documents require no additional SQL migration.
+
+Only two rollback files have current consumers:
+
+| Retained file in `src\Database\Migrations` | Runtime consumer | Current test/retention purpose |
+|---|---|---|
+| `20261211_notes_save_identity.rollback.sql` | None; never startup SQL | The save regression above executes rollback/reapplication and verifies document JSON/version survive while receipt metadata clears. Retained for that disposable-database regression, not as an application rollback recommendation |
+| `20261212_notes_assets.rollback.sql` | None; never startup SQL | `Asset_Postgres_AtomicallyReservesQuotaAndRetainsExpiredAndRollbackData` executes this intentional `SELECT 1` no-op, then verifies finalized metadata and constraints survive. It documents and tests the retention rule: application rollback must not delete metadata or immutable bytes needed by retained documents/backups |
+
+Historical destructive sharing and board-index rollback scripts have been removed: no runtime loader, test or current deployment procedure consumes them. The supported application rollback retains additive schema, the live board-index trigger and private objects. Do not execute the save-identity regression rollback against a live backend: it drops columns that current readers/writers require.
 
 The save-identity migration adds nullable `save_id UUID`, `save_actor_user_id BIGINT` and `save_fingerprint TEXT` columns to `notes_documents`; document JSON, versions and existing rows are unchanged. Runtime schema initialization mirrors the additions. Prefer retaining these additive columns when rolling back the app. Dropping them removes only replay metadata, not notes, and must happen after code requiring them is rolled back.
 
 Recovery tests: `dotnet test 'tests\framework-backend.Tests\framework-backend.Tests.csproj' --filter 'FullyQualifiedName~NotesDocumentApiTests|FullyQualifiedName~NotesShareGrantsApiTests'`. The optional real-PostgreSQL migration/concurrency case requires `DATABASE_URL` and `NOTES_TEST_DATABASE_URL` set to the same disposable database on `127.0.0.1`, with a `notes_save_test_` database-name prefix; otherwise it skips. Never point this test at Railway or an existing database. It verifies legacy-data preservation, eight concurrent identical requests committing once, later-write conflict and rollback/reapplication.
+
+### Safe backend verification
+
+For database-free Notes checks, run from the repository root in a disposable PowerShell process:
+
+```powershell
+Remove-Item Env:DATABASE_URL, Env:NOTES_TEST_DATABASE_URL -ErrorAction SilentlyContinue
+$env:TEMP = Join-Path (Get-Location) 'obj'
+$env:TMP = $env:TEMP
+[void][System.IO.Directory]::CreateDirectory($env:TEMP)
+dotnet test 'tests\framework-backend.Tests\framework-backend.Tests.csproj' --no-restore --filter 'FullyQualifiedName~Notes' --verbosity quiet
+if ($LASTEXITCODE -eq 0) { dotnet build 'framework-backend.csproj' -c Release --no-restore --verbosity quiet }
+git --no-pager diff --check
+```
+
+The existing `obj` build directory keeps fixture scratch files inside the repository; S3 fixtures delete their own files. Dependencies must already be restored for `--no-restore`. All five PostgreSQL cases explicitly skip without the test connection opt-in: their SQL dependencies are identified above, but this command does not execute or validate those database migrations/rollbacks. These checks do not start the production bot/API or verify deployed SQL, credentials, private storage or backup recovery.
 
 ## Production rollout checklist (framework-site + framework-backend + notes)
 
@@ -311,17 +336,12 @@ Recovery tests: `dotnet test 'tests\framework-backend.Tests\framework-backend.Te
 | `framework-backend` | `DATABASE_URL`, `AUTH_SESSION_SECRET`; for private assets: `NotesAssets__Enabled=true` and the [private S3 configuration](#configuration-and-limits) | `SESSION_COOKIE_NAME` (defaults to `darketomaly_session`), `GITHUB_API_TOKEN` (optional) |
 | `notes` | For private image uploads: `PUBLIC_NOTES_PRIVATE_ASSETS_ENABLED=true` **at build time** | none |
 
-The Notes flag is the only additional variable needed on the Notes service for 2E.2; set it before rebuilding/deploying. All bucket credentials and `NotesAssets__*` settings belong on the backend only. Follow the [2E.2 deployment and controlled smoke](#notes-2e2-deployment-and-controlled-smoke) checklist before relying on private assets.
+The Notes flag is the only additional variable needed on the Notes service for private uploads; set it before rebuilding/deploying. All bucket credentials and `NotesAssets__*` settings belong on the backend only. Follow the [private-asset deployment and controlled smoke](#private-asset-deployment-and-controlled-smoke) checklist before relying on private assets.
 
 ### Migration and deploy order
 
-1. Apply `src/Database/Migrations/20261130_notes_documents.sql`.
-2. Apply `src/Database/Migrations/20261201_notes_sharing_foundation.sql`.
-3. Apply `src/Database/Migrations/20261206_notes_sharing_stage3_data_foundation.sql`.
-4. Apply `src/Database/Migrations/20261207_notes_board_index_foundation.sql`.
-5. Apply `src/Database/Migrations/20261211_notes_save_identity.sql`.
-6. For private assets, apply `src\Database\Migrations\20261212_notes_assets.sql` and configure backend storage.
-7. Deploy this backend, including schema-2 scoped-save and older-client downgrade safeguards, and validate:
+1. Apply only pending SQL in the order listed under [Database migration](#database-migration); configure backend storage before enabling private assets.
+2. Deploy this backend, including schema-2 scoped-save and older-client downgrade safeguards, and validate:
    - `GET /v1/auth/session`
    - `GET /v1/notes/document?workspaceId=default`
    - `PUT /v1/notes/document`
@@ -329,10 +349,10 @@ The Notes flag is the only additional variable needed on the Notes service for 2
    - `GET /v1/notes/share/resolve-board-link?boardId=<boardId>`
    - `GET /v1/notes/share/user-suggestions?q=dark`
    - `GET /v1/notes/realtime/session?workspaceId=default`
-8. Deploy `framework-site` with matching `AUTH_SESSION_SECRET`.
-9. Set the Notes build-time flag when enabling private uploads, then rebuild/deploy `notes` after the backend: safe lost-response recovery requires its identity contract. The Notes auth/document request boundary uses 15-second header/body deadlines, eight transient attempts per cycle and Retry-After-aware full-jitter backoff; private asset attempts use 30 seconds. These changes do not provide refresh recovery for unacknowledged edits or cross-user live editing.
+3. Deploy `framework-site` with matching `AUTH_SESSION_SECRET`.
+4. Set the Notes build-time flag when enabling private uploads, then rebuild/deploy `notes` after the backend: safe lost-response recovery requires its identity contract. The Notes auth/document request boundary uses 15-second header/body deadlines, eight transient attempts per cycle and Retry-After-aware full-jitter backoff; private asset attempts use 30 seconds. These changes do not provide refresh recovery for unacknowledged edits or cross-user live editing.
 
-Apply only migrations not already applied. The 2E.2 frontend schema migration needs no additional SQL migration.
+The private-asset frontend schema migration needs no additional SQL migration.
 
 ### Manual smoke test script
 
@@ -344,7 +364,7 @@ Apply only migrations not already applied. The 2E.2 frontend schema migration ne
 6. Retry one identical acknowledged `saveId`/base/payload and verify no second version increment; after a subsequent write, the old retry returns 409. Use an isolated test document.
 7. A second device/browser loads the same committed notes after refresh; cross-user live editing is not enabled yet.
 8. Logout hides private notes and disables editing/Home escape. Only localhost development origins use simulated authentication and isolated development storage.
-9. If private assets are enabled, complete the disposable-board upload/background/Saved/reload/shared-access checks in the [2E.2 smoke checklist](#notes-2e2-deployment-and-controlled-smoke).
+9. If private assets are enabled, complete the disposable-board upload/background/Saved/reload/shared-access checks in the [private-asset smoke checklist](#private-asset-deployment-and-controlled-smoke).
 
 ### Observability checklist
 
@@ -357,7 +377,7 @@ Apply only migrations not already applied. The 2E.2 frontend schema migration ne
 
 1. If migration-related failures occur, roll back backend app version and keep schema (non-destructive additive migration).
 2. If endpoint behavior regresses, redeploy previous known-good backend image.
-3. If frontend sync fails, roll back `notes` to a schema-2-capable frontend. For private-upload problems, rebuild with `PUBLIC_NOTES_PRIVATE_ASSETS_ENABLED=false`; keep backend storage enabled for existing references. Do not deploy a pre-2E.2 reader or downgrade stored documents. Production still requires authentication/cloud persistence; there is no local-notes fallback. Retain the additive save-identity columns unless performing a coordinated schema rollback.
+3. If frontend sync fails, roll back `notes` to a schema-2-capable frontend. For private-upload problems, rebuild with `PUBLIC_NOTES_PRIVATE_ASSETS_ENABLED=false`; keep backend storage enabled for existing references. Do not deploy a reader without asset-reference support or downgrade stored documents. Production still requires authentication/cloud persistence; there is no local-notes fallback. Retain the additive save-identity columns unless performing a coordinated schema rollback.
 4. Keep `AUTH_SESSION_SECRET` stable during rollback to preserve active sessions.
 
 ## Installation
