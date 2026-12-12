@@ -111,6 +111,7 @@ public sealed partial class NotesShareGrantsApiTests
         public bool HoldPut { get; set; }
         public bool HoldRead { get; set; }
         public TaskCompletionSource PutStarted { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public TaskCompletionSource ReleasePut { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
         public TaskCompletionSource ReadStarted { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
         public TaskCompletionSource ReleaseRead { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
         public Dictionary<Guid, byte[]> Objects { get; } = [];
@@ -124,7 +125,7 @@ public sealed partial class NotesShareGrantsApiTests
             if (HoldPut)
             {
                 PutStarted.TrySetResult();
-                await Task.Delay(Timeout.Infinite, token);
+                await ReleasePut.Task.WaitAsync(token);
             }
             Objects[asset.Id] = bytes.ToArray();
         }

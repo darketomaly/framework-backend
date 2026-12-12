@@ -167,6 +167,73 @@ public sealed partial class NotesShareGrantsApiTests
         Assert.Equal(HttpStatusCode.OK, (await AssetUploadAsync(fixture, asset, bytes)).StatusCode);
     }
 
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(false, true)]
+    [InlineData(true, false)]
+    [InlineData(true, true)]
+    public async Task Asset_HeldWritesRecheckEditAccessBeforeAcknowledgement(bool finalize, bool revoke)
+    {
+        var grants = new InMemoryNotesShareGrantRepository();
+        var repository = new TestAssetRepository();
+        var storage = new TestAssetStore();
+        await using var fixture = await CreateFixtureAsync(grantRepository: grants,
+            assetOptions: new() { Enabled = true, MaxConcurrentWrites = 1, MaxWritesPerActor = 1 },
+            assetRepository: repository, assetStore: storage);
+        fixture.Documents.Upsert(8101, "default", AssetDocument(null));
+        var grant = await AssetGrantAsync(grants, "editor");
+        var bytes = NotesAssetTestImages.Raster();
+        var asset = NotesAssetTestImages.Asset(bytes, actor: 8102);
+        Assert.Equal(HttpStatusCode.OK, (await AssetCreateAsync(fixture, asset)).StatusCode);
+        if (finalize)
+            Assert.Equal(HttpStatusCode.OK, (await AssetUploadAsync(fixture, asset, bytes)).StatusCode);
+        storage.HoldPut = !finalize;
+        storage.HoldRead = finalize;
+        var held = finalize ? AssetFinalizeAsync(fixture, asset) : AssetUploadAsync(fixture, asset, bytes);
+        await (finalize ? storage.ReadStarted : storage.PutStarted).Task.WaitAsync(TimeSpan.FromSeconds(5));
+        if (revoke) await grants.RevokeActiveGrantAsync(8101, "default", grant.GrantId, 8101, default);
+        else await AssetGrantAsync(grants, "viewer");
+        storage.ReleasePut.TrySetResult();
+        storage.ReleaseRead.TrySetResult();
+        using var denied = await held;
+        Assert.Equal(HttpStatusCode.Forbidden, denied.StatusCode);
+        Assert.Equal(finalize ? "uploaded" : "pending", repository.Rows[asset.Id].State);
+        using (fixture.App.Services.GetRequiredService<NotesAssetService>().Enter(8102, true)) { }
+
+        await AssetGrantAsync(grants, "editor");
+        storage.HoldPut = false;
+        storage.HoldRead = false;
+        using var retry = finalize ? await AssetFinalizeAsync(fixture, asset) : await AssetUploadAsync(fixture, asset, bytes);
+        Assert.Equal(HttpStatusCode.OK, retry.StatusCode);
+        Assert.Equal(finalize ? "finalized" : "uploaded", repository.Rows[asset.Id].State);
+        Assert.Single(repository.Rows);
+        Assert.Equal(bytes, storage.Objects[asset.Id]);
+    }
+
+    [Theory]
+    [InlineData("https://notes.darketomaly.com", true)]
+    [InlineData("https://darketomaly.com", true)]
+    [InlineData("https://untrusted.example", false)]
+    public async Task Asset_UploadPreflightAllowsOnlyCredentialedNotesOrigins(string origin, bool allowed)
+    {
+        await using var fixture = await CreateFixtureAsync(assetOptions: new() { Enabled = true });
+        using var request = new HttpRequestMessage(HttpMethod.Options,
+            $"/v1/notes/assets/{Guid.NewGuid()}/content");
+        request.Headers.Add("Origin", origin);
+        request.Headers.Add("Access-Control-Request-Method", "PUT");
+        request.Headers.Add("Access-Control-Request-Headers", "content-type");
+        using var response = await fixture.Client.SendAsync(request);
+        Assert.Equal(HttpStatusCode.NoContent, response.StatusCode);
+        Assert.Equal(allowed, response.Headers.Contains("Access-Control-Allow-Origin"));
+        if (allowed)
+        {
+            Assert.Equal(origin, response.Headers.GetValues("Access-Control-Allow-Origin").Single());
+            Assert.Equal("true", response.Headers.GetValues("Access-Control-Allow-Credentials").Single());
+            Assert.Contains("PUT", response.Headers.GetValues("Access-Control-Allow-Methods"));
+            Assert.Contains("content-type", response.Headers.GetValues("Access-Control-Allow-Headers"));
+        }
+    }
+
     [Fact]
     public async Task Asset_SharedUploadsAndReadsFollowCurrentReferencesAndRevocations()
     {
