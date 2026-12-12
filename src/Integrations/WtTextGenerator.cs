@@ -1,14 +1,10 @@
-using SixLabors.ImageSharp;
-using SixLabors.ImageSharp.Formats.Png;
-using SixLabors.ImageSharp.PixelFormats;
-using SixLabors.ImageSharp.Processing;
+using SkiaSharp;
 
 namespace framework_backend;
 
 public static class WtTextGenerator
 {
     private const int GridRows = 6;
-    private const int ExpectedGlyphCount = 36;
     private const int MaxTextLength = 100;
     private const int DiscordWidth = 1370;
     private const int DiscordHeight = 266;
@@ -136,13 +132,13 @@ public static class WtTextGenerator
     private static byte[] Generate(string text, bool discordReady)
     {
         var spritePath = Path.Combine(AppContext.BaseDirectory, "Sprites", SpriteFileName);
-        using var sheet = Image.Load<Rgba32>(spritePath);
-        var glyphs = ReadGlyphs(sheet);
+        using var sheet = SpriteGlyphs.LoadSheet(spritePath);
+        var glyphs = SpriteGlyphs.Read(sheet, GridRows, GlyphOrder);
         var canvasWidth = discordReady ? DiscordWidth : 0;
         var canvasHeight = discordReady ? DiscordHeight : 0;
         var contentWidth = 0;
         var contentHeight = 0;
-        var advances = new List<(Image<Rgba32>? Glyph, int Width)>(text.Length);
+        var advances = new List<(SKRectI? Glyph, int Width)>(text.Length);
 
         foreach (var character in text.ToUpperInvariant())
         {
@@ -179,20 +175,23 @@ public static class WtTextGenerator
                                  LetterSpacing * Math.Max(0, advances.Count - 1) +
                                  scaledSpacing * Math.Max(0, advances.Count - 1);
 
-        using var result = new Image<Rgba32>(canvasWidth, canvasHeight, Color.Transparent);
+        using var result = new SKBitmap(canvasWidth, canvasHeight);
+        using var canvas = new SKCanvas(result);
+        using var image = SKImage.FromBitmap(sheet);
+        var sampling = scale == 1f
+            ? new SKSamplingOptions(SKFilterMode.Nearest)
+            : new SKSamplingOptions(SKCubicResampler.CatmullRom);
+        canvas.Clear(SKColors.Transparent);
         var x = (canvasWidth - scaledContentWidth) / 2;
         for (var index = 0; index < advances.Count; index++)
         {
             var (glyph, advance) = advances[index];
-            if (glyph is not null)
+            if (glyph is { } bounds)
             {
-                var scaledWidth = Math.Max(1, (int)Math.Round(glyph.Width * scale));
-                var scaledHeight = Math.Max(1, (int)Math.Round(glyph.Height * scale));
-                using var rendered = scale == 1f
-                    ? glyph.Clone()
-                    : glyph.Clone(context => context.Resize(scaledWidth, scaledHeight));
-                var y = (canvasHeight - rendered.Height) / 2;
-                result.Mutate(context => context.DrawImage(rendered, new Point(x, y), 1f));
+                var scaledWidth = Math.Max(1, (int)Math.Round(bounds.Width * scale));
+                var scaledHeight = Math.Max(1, (int)Math.Round(bounds.Height * scale));
+                var y = (canvasHeight - scaledHeight) / 2;
+                canvas.DrawImage(image, bounds, SKRect.Create(x, y, scaledWidth, scaledHeight), sampling);
                 x += scaledWidth;
             }
             else
@@ -206,58 +205,6 @@ public static class WtTextGenerator
             }
         }
 
-        try
-        {
-            using var output = new MemoryStream();
-            result.Save(output, new PngEncoder());
-            return output.ToArray();
-        }
-        finally
-        {
-            foreach (var glyph in glyphs.Values)
-            {
-                glyph.Dispose();
-            }
-        }
-    }
-
-    private static Dictionary<char, Image<Rgba32>> ReadGlyphs(Image<Rgba32> sheet)
-    {
-        var glyphs = new Dictionary<char, Image<Rgba32>>(ExpectedGlyphCount);
-        var rows = WordGenerator.FindGlyphRows(sheet, GridRows);
-        foreach (var (top, bottom) in rows)
-        {
-            var runs = WordGenerator.FindGlyphRuns(sheet, top, bottom + 1);
-            foreach (var (left, right) in runs)
-            {
-                var (glyphTop, glyphBottom) = WordGenerator.FindGlyphVerticalBounds(
-                    sheet,
-                    left,
-                    right,
-                    top,
-                    bottom + 1);
-                var glyph = sheet.Clone(context => context.Crop(new Rectangle(
-                    left,
-                    glyphTop,
-                    right - left + 1,
-                    glyphBottom - glyphTop + 1)));
-                glyphs.Add(
-                    GlyphOrder[glyphs.Count],
-                    WordGenerator.TrimTransparentMargins(glyph));
-            }
-        }
-
-        if (glyphs.Count != ExpectedGlyphCount)
-        {
-            foreach (var glyph in glyphs.Values)
-            {
-                glyph.Dispose();
-            }
-
-            throw new InvalidOperationException(
-                $"The sprite sheet does not contain {ExpectedGlyphCount} glyphs.");
-        }
-
-        return glyphs;
+        return SpriteGlyphs.EncodePng(result);
     }
 }

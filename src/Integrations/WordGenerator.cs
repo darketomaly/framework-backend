@@ -1,7 +1,4 @@
-using SixLabors.ImageSharp;
-using SixLabors.ImageSharp.Formats.Png;
-using SixLabors.ImageSharp.PixelFormats;
-using SixLabors.ImageSharp.Processing;
+using SkiaSharp;
 
 namespace framework_backend;
 
@@ -157,259 +154,30 @@ public static class WordGenerator
     private static byte[] Generate(string word, bool discordReady)
     {
         var spritePath = Path.Combine(AppContext.BaseDirectory, "Sprites", SpriteFileName);
-        using var sheet = Image.Load<Rgba32>(spritePath);
-        var letters = new Dictionary<char, Image<Rgba32>>(26);
+        using var sheet = SpriteGlyphs.LoadSheet(spritePath);
+        var letters = SpriteGlyphs.Read(sheet, GridRows, "ABCDEFGHIJKLMNOPQRSTUVWXYZ");
+        var requestedLetters = word.ToUpperInvariant().Select(character => letters[character]).ToArray();
+        var width = requestedLetters.Sum(letter => letter.Width) +
+                    LetterSpacing * (requestedLetters.Length - 1);
+        var height = requestedLetters.Max(letter => letter.Height);
+        var canvasWidth = discordReady ? 1370 : width;
+        var canvasHeight = discordReady ? 266 : height;
+        using var result = new SKBitmap(canvasWidth, canvasHeight);
+        using var canvas = new SKCanvas(result);
+        using var image = SKImage.FromBitmap(sheet);
+        var sampling = new SKSamplingOptions(SKFilterMode.Nearest);
+        canvas.Clear(SKColors.Transparent);
 
-        var letterIndex = 0;
-        var glyphRows = FindGlyphRows(sheet, GridRows);
-        foreach (var (rowTop, rowBottom) in glyphRows)
+        var x = 0;
+        foreach (var letter in requestedLetters)
         {
-            var glyphRuns = FindGlyphRuns(sheet, rowTop, rowBottom + 1);
-
-            foreach (var (left, right) in glyphRuns)
-            {
-                var (glyphTop, glyphBottom) = FindGlyphVerticalBounds(
-                    sheet,
-                    left,
-                    right,
-                    rowTop,
-                    rowBottom + 1);
-                var cell = sheet.Clone(context => context.Crop(new Rectangle(
-                    left,
-                    glyphTop,
-                    right - left + 1,
-                    glyphBottom - glyphTop + 1)));
-
-                letters[(char)('A' + letterIndex)] = TrimTransparentMargins(cell);
-                letterIndex++;
-            }
+            var y = discordReady
+                ? (canvasHeight - letter.Height) / 2
+                : canvasHeight - letter.Height;
+            canvas.DrawImage(image, letter, SKRect.Create(x, y, letter.Width, letter.Height), sampling);
+            x += letter.Width + LetterSpacing;
         }
 
-        if (letterIndex != 26)
-        {
-            throw new InvalidOperationException("The sprite sheet does not contain 26 letters.");
-        }
-
-        try
-        {
-            var requestedLetters = word.ToUpperInvariant()
-                .Select(character => letters[character])
-                .ToArray();
-            var width = requestedLetters.Sum(letter => letter.Width) +
-                        LetterSpacing * (requestedLetters.Length - 1);
-            var height = requestedLetters.Max(letter => letter.Height);
-            var canvasWidth = discordReady ? 1370 : width;
-            var canvasHeight = discordReady ? 266 : height;
-            using var result = new Image<Rgba32>(canvasWidth, canvasHeight, Color.Transparent);
-
-            var x = 0;
-            foreach (var letter in requestedLetters)
-            {
-                var y = discordReady
-                    ? (canvasHeight - letter.Height) / 2
-                    : canvasHeight - letter.Height;
-                result.Mutate(context => context.DrawImage(letter, new Point(x, y), 1f));
-                x += letter.Width + LetterSpacing;
-            }
-
-            using var output = new MemoryStream();
-            result.Save(output, new PngEncoder());
-            return output.ToArray();
-        }
-        finally
-        {
-            foreach (var letter in letters.Values)
-            {
-                letter.Dispose();
-            }
-        }
-    }
-
-    internal static List<(int Left, int Right)> FindGlyphRuns(
-        Image<Rgba32> sheet,
-        int top,
-        int bottom)
-    {
-        var runs = new List<(int Left, int Right)>();
-        var columnHasPixels = new bool[sheet.Width];
-        var inRun = false;
-        var left = 0;
-
-        sheet.ProcessPixelRows(accessor =>
-        {
-            for (var y = top; y < bottom; y++)
-            {
-                var row = accessor.GetRowSpan(y);
-                for (var x = 0; x < row.Length; x++)
-                {
-                    if (row[x].A != 0)
-                    {
-                        columnHasPixels[x] = true;
-                    }
-                }
-            }
-        });
-
-        for (var x = 0; x < columnHasPixels.Length; x++)
-        {
-            if (columnHasPixels[x] && !inRun)
-            {
-                left = x;
-                inRun = true;
-            }
-            else if (!columnHasPixels[x] && inRun)
-            {
-                runs.Add((left, x - 1));
-                inRun = false;
-            }
-        }
-
-        if (inRun)
-        {
-            runs.Add((left, sheet.Width - 1));
-        }
-
-        return runs;
-    }
-
-    internal static List<(int Top, int Bottom)> FindGlyphRows(
-        Image<Rgba32> sheet,
-        int expectedRowCount)
-    {
-        var rows = new List<(int Top, int Bottom)>();
-        var inRun = false;
-        var top = 0;
-
-        sheet.ProcessPixelRows(accessor =>
-        {
-            for (var y = 0; y < sheet.Height; y++)
-            {
-                var hasPixels = false;
-                var row = accessor.GetRowSpan(y);
-                for (var x = 0; x < row.Length; x++)
-                {
-                    if (row[x].A != 0)
-                    {
-                        hasPixels = true;
-                        break;
-                    }
-                }
-
-                if (hasPixels && !inRun)
-                {
-                    top = y;
-                    inRun = true;
-                }
-                else if (!hasPixels && inRun)
-                {
-                    rows.Add((top, y - 1));
-                    inRun = false;
-                }
-            }
-        });
-
-        if (inRun)
-        {
-            rows.Add((top, sheet.Height - 1));
-        }
-
-        if (rows.Count != expectedRowCount)
-        {
-            throw new InvalidOperationException(
-                $"The sprite sheet does not contain {expectedRowCount} glyph rows.");
-        }
-
-        return rows;
-    }
-
-    internal static (int Top, int Bottom) FindGlyphVerticalBounds(
-        Image<Rgba32> sheet,
-        int left,
-        int right,
-        int top,
-        int bottom)
-    {
-        var rowPixelCounts = new int[bottom - top];
-
-        sheet.ProcessPixelRows(accessor =>
-        {
-            for (var y = top; y < bottom; y++)
-            {
-                var row = accessor.GetRowSpan(y);
-                for (var x = left; x <= right; x++)
-                {
-                    if (row[x].A != 0)
-                    {
-                        rowPixelCounts[y - top]++;
-                    }
-                }
-            }
-        });
-
-        var bestTop = -1;
-        var bestBottom = -1;
-        var currentTop = -1;
-
-        for (var index = 0; index < rowPixelCounts.Length; index++)
-        {
-            if (rowPixelCounts[index] > 0 && currentTop < 0)
-            {
-                currentTop = index;
-            }
-
-            var isLastRow = index == rowPixelCounts.Length - 1;
-            if (currentTop >= 0 && (rowPixelCounts[index] == 0 || isLastRow))
-            {
-                var currentBottom = rowPixelCounts[index] == 0 ? index - 1 : index;
-                if (bestTop < 0 ||
-                    currentBottom - currentTop > bestBottom - bestTop)
-                {
-                    bestTop = currentTop;
-                    bestBottom = currentBottom;
-                }
-
-                currentTop = -1;
-            }
-        }
-
-        if (bestTop < 0)
-        {
-            throw new InvalidOperationException("A sprite cell is empty.");
-        }
-
-        return (top + bestTop, top + bestBottom);
-    }
-
-    internal static Image<Rgba32> TrimTransparentMargins(Image<Rgba32> image)
-    {
-        var bounds = new Rectangle(image.Width, image.Height, 0, 0);
-
-        image.ProcessPixelRows(accessor =>
-        {
-            for (var y = 0; y < image.Height; y++)
-            {
-                var row = accessor.GetRowSpan(y);
-                for (var x = 0; x < row.Length; x++)
-                {
-                    if (row[x].A == 0)
-                    {
-                        continue;
-                    }
-
-                    bounds = bounds.Width == 0
-                        ? new Rectangle(x, y, 1, 1)
-                        : Rectangle.Union(bounds, new Rectangle(x, y, 1, 1));
-                }
-            }
-        });
-
-        if (bounds.Width == 0 || bounds.Height == 0)
-        {
-            throw new InvalidOperationException("A sprite cell is empty.");
-        }
-
-        var trimmed = image.Clone(context => context.Crop(bounds));
-        image.Dispose();
-        return trimmed;
+        return SpriteGlyphs.EncodePng(result);
     }
 }
