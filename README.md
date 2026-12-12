@@ -308,8 +308,10 @@ Recovery tests: `dotnet test 'tests\framework-backend.Tests\framework-backend.Te
 | Repo | Required | Optional |
 |---|---|---|
 | `framework-site` | `AUTH_SESSION_SECRET`, `GITHUB_CLIENT_ID`, `GITHUB_CLIENT_SECRET` | `GITHUB_OAUTH_REDIRECT_URI`, `AUTH_COOKIE_DOMAIN`, `AUTH_COOKIE_SECURE`, `AUTH_BASE_DOMAIN` |
-| `framework-backend` | `DATABASE_URL`, `AUTH_SESSION_SECRET` | `SESSION_COOKIE_NAME` (defaults to `darketomaly_session`), `GITHUB_API_TOKEN` (optional) |
-| `notes` | none | none |
+| `framework-backend` | `DATABASE_URL`, `AUTH_SESSION_SECRET`; for private assets: `NotesAssets__Enabled=true` and the [private S3 configuration](#configuration-and-limits) | `SESSION_COOKIE_NAME` (defaults to `darketomaly_session`), `GITHUB_API_TOKEN` (optional) |
+| `notes` | For private image uploads: `PUBLIC_NOTES_PRIVATE_ASSETS_ENABLED=true` **at build time** | none |
+
+The Notes flag is the only additional variable needed on the Notes service for 2E.2; set it before rebuilding/deploying. All bucket credentials and `NotesAssets__*` settings belong on the backend only. Follow the [2E.2 deployment and controlled smoke](#notes-2e2-deployment-and-controlled-smoke) checklist before relying on private assets.
 
 ### Migration and deploy order
 
@@ -318,7 +320,8 @@ Recovery tests: `dotnet test 'tests\framework-backend.Tests\framework-backend.Te
 3. Apply `src/Database/Migrations/20261206_notes_sharing_stage3_data_foundation.sql`.
 4. Apply `src/Database/Migrations/20261207_notes_board_index_foundation.sql`.
 5. Apply `src/Database/Migrations/20261211_notes_save_identity.sql`.
-6. Deploy this backend and validate:
+6. For private assets, apply `src\Database\Migrations\20261212_notes_assets.sql` and configure backend storage.
+7. Deploy this backend, including schema-2 scoped-save and older-client downgrade safeguards, and validate:
    - `GET /v1/auth/session`
    - `GET /v1/notes/document?workspaceId=default`
    - `PUT /v1/notes/document`
@@ -326,8 +329,10 @@ Recovery tests: `dotnet test 'tests\framework-backend.Tests\framework-backend.Te
    - `GET /v1/notes/share/resolve-board-link?boardId=<boardId>`
    - `GET /v1/notes/share/user-suggestions?q=dark`
    - `GET /v1/notes/realtime/session?workspaceId=default`
-7. Deploy `framework-site` with matching `AUTH_SESSION_SECRET`.
-8. Deploy `notes` after the backend: safe lost-response recovery requires its identity contract. The Notes request boundary uses 15-second header/body deadlines, eight transient attempts per cycle and Retry-After-aware full-jitter backoff. These changes do not provide refresh recovery for unacknowledged edits or cross-user live editing.
+8. Deploy `framework-site` with matching `AUTH_SESSION_SECRET`.
+9. Set the Notes build-time flag when enabling private uploads, then rebuild/deploy `notes` after the backend: safe lost-response recovery requires its identity contract. The Notes auth/document request boundary uses 15-second header/body deadlines, eight transient attempts per cycle and Retry-After-aware full-jitter backoff; private asset attempts use 30 seconds. These changes do not provide refresh recovery for unacknowledged edits or cross-user live editing.
+
+Apply only migrations not already applied. The 2E.2 frontend schema migration needs no additional SQL migration.
 
 ### Manual smoke test script
 
@@ -339,6 +344,7 @@ Recovery tests: `dotnet test 'tests\framework-backend.Tests\framework-backend.Te
 6. Retry one identical acknowledged `saveId`/base/payload and verify no second version increment; after a subsequent write, the old retry returns 409. Use an isolated test document.
 7. A second device/browser loads the same committed notes after refresh; cross-user live editing is not enabled yet.
 8. Logout hides private notes and disables editing/Home escape. Only localhost development origins use simulated authentication and isolated development storage.
+9. If private assets are enabled, complete the disposable-board upload/background/Saved/reload/shared-access checks in the [2E.2 smoke checklist](#notes-2e2-deployment-and-controlled-smoke).
 
 ### Observability checklist
 
@@ -351,7 +357,7 @@ Recovery tests: `dotnet test 'tests\framework-backend.Tests\framework-backend.Te
 
 1. If migration-related failures occur, roll back backend app version and keep schema (non-destructive additive migration).
 2. If endpoint behavior regresses, redeploy previous known-good backend image.
-3. If frontend sync fails, roll back `notes` frontend. Production still requires authentication/cloud persistence; there is no local-notes fallback. Retain the additive save-identity columns unless performing a coordinated schema rollback.
+3. If frontend sync fails, roll back `notes` to a schema-2-capable frontend. For private-upload problems, rebuild with `PUBLIC_NOTES_PRIVATE_ASSETS_ENABLED=false`; keep backend storage enabled for existing references. Do not deploy a pre-2E.2 reader or downgrade stored documents. Production still requires authentication/cloud persistence; there is no local-notes fallback. Retain the additive save-identity columns unless performing a coordinated schema rollback.
 4. Keep `AUTH_SESSION_SECRET` stable during rollback to preserve active sessions.
 
 ## Installation
