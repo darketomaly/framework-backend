@@ -123,7 +123,7 @@ The backend now exposes account-scoped notes document persistence for `notes.dar
 
 `NotesCollaboratorRepository.cs` owns the grant-list read model; `NotesCollaboratorListingMapper.cs` owns direct/effective response mapping. One SQL statement reads authoritative `notes_board_index` ancestry, active grants and invitation status in the same committed snapshot. It probes document existence using only `user_id`/`workspace_id`; it never retrieves, deserializes or projects document JSON. Existing document/realtime authorization and owner-only grant mutations remain unchanged.
 
-The existing board-index migration/backfill **must be applied before deploying this reader**, and its transactional document trigger must remain enabled. Do not edit the index independently or disable/drop it while this backend is live. Missing SQL objects fail explicitly with `503 storage_unavailable`, never a full-document fallback. The trigger still rebuilds metadata on every document save; reducing that write cost is separate work. No new migration/index or document-schema change is introduced.
+The existing board-index SQL **must be applied before deploying this reader**, and its transactional document trigger must remain enabled. Do not edit the index independently or disable/drop it while this backend is live. Missing SQL objects fail explicitly with `503 storage_unavailable`, never a full-document fallback. Its updated maintenance compares authoritative metadata and touches only changed/missing/deleted boards, as described below. No new table/index or document-schema change is introduced.
 
 `view=effective-v1` returns the typed `ListNotesEffectiveCollaboratorsResponseDto` in `NotesSharingContracts.cs`:
 
@@ -168,6 +168,30 @@ Revoked grants and grants linked to non-accepted invitations neither authorize l
 `PostgresCollaborators_QueryPlansAndAccess` captures actual API SQL through Npgsql tracing and emits plans/counts. It also executes that SQL under a transactional probe role granted only document identity columns, verifies it succeeds, and verifies reading `document` is denied. The companion real-PostgreSQL contract test covers owner/shared access, strongest roles/profile selection, hidden/readable ancestors, nullable legacy profiles, source invitation states, revoke/invite/role changes, cross-owner/workspace denial, hierarchy moves and deletion.
 
 Run the coupled unit cases with `dotnet test 'tests\framework-backend.Tests\framework-backend.Tests.csproj' --filter 'FullyQualifiedName~Notes'` after clearing production connection variables as described in [Safe backend verification](#safe-backend-verification). For the two database cases, explicitly set `DATABASE_URL` and `NOTES_TEST_DATABASE_URL` to the **same new disposable** `127.0.0.1` database with a `notes_save_test_` name, then run `dotnet test 'tests\framework-backend.Tests\framework-backend.Tests.csproj' --filter 'FullyQualifiedName~PostgresCollaborators_' --logger 'console;verbosity=detailed'`. They skip without that opt-in and require a fixture superuser to create/roll back the probe role. Never use Railway, credentials from production, or an existing database; dispose of the owned cluster afterward.
+
+### Targeted board-index maintenance (2F.1)
+
+`20261207_notes_board_index_foundation.sql` owns `notes_sync_board_index_for_document` and the existing `notes_refresh_board_index_for_document` trigger. Maintenance extracts IDs, normalized titles, ancestry and depth from the persisted document once, compares those fields with the scoped index and inserts/updates/deletes only differing rows in the document's transaction. No browser change-kind hint skips this check. Unchanged rows are not even selected for upsert, so ordinary content/geometry saves do not update timestamps or acquire their row locks. Renaming an ancestor changes its title row, not all descendant rows; moving its subtree updates every changed ancestry/depth.
+
+`source_document_updated_at` now records the document timestamp when that board's metadata was last indexed; `indexed_at` also stays unchanged on content-only saves. `NotesBoardLinkRepository` joins only the current document identity/timestamp columns to preserve its existing freshness ordering and `SourceDocumentUpdatedAt` result without retrieving JSON. Collaborator authorization remains one indexed SQL snapshot.
+
+**Measured row changes:** disposable loopback PostgreSQL 17.12, `fsync=on`, the same 100-board/901-note/1,903,091-byte fixture used above:
+
+| Save | Before | Targeted maintenance |
+|---|---|---|
+| Note content | 100 deletes + 100 inserts | **0** |
+| Rename board 49 | 100 deletes + 100 inserts | 1 update |
+| Move board 49 with child 99 | 100 deletes + 100 inserts | 2 updates |
+| Delete that subtree | 100 deletes + 98 inserts | 2 deletes |
+| Create a board and child | 98 deletes + 100 inserts | 2 inserts |
+
+Eight warm `EXPLAIN (ANALYZE, BUFFERS, WAL, FORMAT JSON)` rollback samples per version, excluding three warmups and disabling the row-audit trigger for timing, gave median total save execution **127.611 -> 124.471 ms** and maintenance-trigger time **116.648 -> 113.211 ms**. There was no simulated network delay. This small timing difference is not evidence of a substantial latency improvement; the demonstrated benefit is eliminating index write amplification. Full-document JSON/storage and authoritative hierarchy traversal remain costs until the granular phase-3 persistence replacement.
+
+Five cases in `NotesBoardIndexPostgresTests.cs` assert exact row changes and unchanged tuples/timestamps, nested ancestry, new/deleted links, old/new inherited access, misleading content-only hints, rollback/failed writes, concurrent CAS winners, owner/workspace isolation and current link ordering. The link query is traced/explained and succeeds under a role denied document-body access. SQL reapplication repairs missing/stale index metadata without changing document JSON, version, timestamp or `xmin`. With the existing real collaborator and board-link contract cases, **12 tests pass without skips**; Release builds with only pre-existing unrelated warnings.
+
+Run those cases with `dotnet test 'tests\framework-backend.Tests\framework-backend.Tests.csproj' --no-restore --filter 'FullyQualifiedName~PostgresBoardIndex|FullyQualifiedName~PostgresCollaborators|FullyQualifiedName~NotesBoardLinksApiTests'` using the same explicitly supplied **new disposable loopback** database/probe-role setup described above. They must not run against Railway or an existing database.
+
+**Deployment:** through the authorized SQL process, reapply the updated existing `src\Database\Migrations\20261207_notes_board_index_foundation.sql` **before redeploying the backend**; a code deployment alone does not replace PostgreSQL functions. The file installs/replaces maintenance and repairs metadata within one transaction, locking source document rows rather than rewriting them. An old-trigger-to-new-trigger upgrade was separately rehearsed with document version/timestamp/`xmin` unchanged. Schedule a quiet window because these locks can briefly block saves. No new SQL file, data conversion/reset, grant/asset deletion, environment variable or Notes rebuild is required. Retire these focused read-model functions with phase 3's normalized structural rows, not through a permanent compatibility bridge.
 
 ### Authorized private assets
 
@@ -289,17 +313,18 @@ The SQL in `src\Database\Migrations` remains the ordered installation/upgrade co
 | 1 | `20261130_notes_documents.sql` | `PostgresNotesDocumentRepository` supports document, sharing and realtime APIs; the board-index migration references its document primary key | Manual deployment; sharing fixture and save regression below. Runtime `EnsureSchemaAsync` mirrors this schema rather than reading the file |
 | 2 | `20261201_notes_sharing_foundation.sql` | `PostgresNotesShareGrantRepository` and `PostgresNotesCollaboratorRepository` read grants and join invitation status for authorization/listing; grant mutations use the same tables | Manual deployment; sharing fixture. No runtime file loader or sharing-schema bootstrap |
 | 3 | `20261206_notes_sharing_stage3_data_foundation.sql` | `PostgresNotesShareGrantRepository` uses profile/audit columns for create/list/revoke; `PostgresNotesCollaboratorRepository` reads collaborator profiles | Manual deployment; sharing fixture. Requires the sharing foundation |
-| 4 | `20261207_notes_board_index_foundation.sql` | `PostgresNotesBoardLinkRepository` and `PostgresNotesCollaboratorRepository`; the document-save trigger maintains their ancestry/title index | Manual deployment/backfill; sharing fixture. Requires the document foundation; no runtime index bootstrap |
+| 4 | `20261207_notes_board_index_foundation.sql` | `PostgresNotesBoardLinkRepository` and `PostgresNotesCollaboratorRepository`; targeted transactional maintenance of their ancestry/title index | Manual installation/reapplication; sharing and board-index fixtures. Requires the document foundation; no runtime index bootstrap |
 | 5 | `20261211_notes_save_identity.sql` | `PostgresNotesDocumentRepository` reads/writes receipts used by `NotesDocumentService` replay checks and `NotesDocumentApi` save identities | Manual deployment; sharing fixture and save regression. Requires the document foundation; runtime `EnsureSchemaAsync` mirrors these additions rather than reading the file |
 | 6 | `20261212_notes_assets.sql` | `PostgresNotesAssetRepository` supports `NotesAssetService`, `NotesAssetsApi` and document-reference validation | Manual deployment; runtime `EnsureSchemaAsync` reads the embedded resource; asset PostgreSQL tests exercise that bootstrap through the repository. The SQL table is independent; API authorization still requires document/share services |
 
 The execution consumers named above are existing tests, not a migration runner:
 
 - **Sharing fixture:** `NotesShareGrantsApiTests.SeedSharingDatabaseAsync` in `tests\framework-backend.Tests\NotesCollaboratorPostgresTests.cs` reads and executes files 1–5. Its callers are `PostgresCollaborators_QueryPlansAndAccess` in the same file and `PostgresCollaborators_EffectiveContractPrivacyAndGrantLifecycle` in `NotesEffectiveCollaboratorPostgresTests.cs`.
+- **Board-index fixture:** the five `PostgresBoardIndex_...` cases in `NotesBoardIndexPostgresTests.cs` reuse that sharing setup; the reapplication case also executes the updated index SQL twice against existing documents and missing/stale metadata.
 - **Save regression:** `NotesDocumentApiTests.PostgresSaveIdentity_MigratesLegacyDataAndDeduplicatesRacingRequests` in `tests\framework-backend.Tests\NotesDocumentSaveRecoveryTests.cs` reads and executes the document foundation, save-identity forward migration and save-identity rollback.
 - **Asset PostgreSQL tests:** `NotesShareGrantsApiTests.Asset_Postgres_AtomicallyReservesQuotaAndRetainsExpiredAndRollbackData` and `Asset_RealPostgresAndS3Sdk_RestartPreservesFinalizedAuthorizedBytes` in `tests\framework-backend.Tests\NotesAssetsPostgresTests.cs` initialize assets through `PostgresNotesAssetRepository`; the first also reads and executes the asset rollback.
 
-Runtime document initialization mirrors the document/save-identity additions. The asset repository **embeds and executes** `20261212_notes_assets.sql` as `framework_backend.NotesAssetsSchema.sql`; retain both that source and its project resource declaration. Sharing and board-index SQL must be applied explicitly before deploying their readers. The board-index backfill updates existing documents, so do not rerun it as a routine startup or cleanup step. Schema-2 frontend documents require no additional SQL migration.
+Runtime document initialization mirrors the document/save-identity additions. The asset repository **embeds and executes** `20261212_notes_assets.sql` as `framework_backend.NotesAssetsSchema.sql`; retain both that source and its project resource declaration. Sharing and board-index SQL must be applied explicitly before deploying their readers. The updated board-index installation/reapplication locks source documents and repairs only index metadata, without rewriting documents; it is still an authorized deployment step, never routine startup/cleanup SQL. Schema-2 frontend documents require no additional SQL migration.
 
 Only two rollback files have current consumers:
 
@@ -328,7 +353,7 @@ if ($LASTEXITCODE -eq 0) { dotnet build 'framework-backend.csproj' -c Release --
 git --no-pager diff --check
 ```
 
-The existing `obj` build directory keeps fixture scratch files inside the repository; S3 fixtures delete their own files. Dependencies must already be restored for `--no-restore`. All five PostgreSQL cases explicitly skip without the test connection opt-in: their SQL dependencies are identified above, but this command does not execute or validate those database migrations/rollbacks. These checks do not start the production bot/API or verify deployed SQL, credentials, private storage or backup recovery.
+The existing `obj` build directory keeps fixture scratch files inside the repository; S3 fixtures delete their own files. Dependencies must already be restored for `--no-restore`. PostgreSQL cases explicitly skip without the test connection opt-in: their SQL dependencies are identified above, but this command does not execute or validate those database migrations/rollbacks. These checks do not start the production bot/API or verify deployed SQL, credentials, private storage or backup recovery.
 
 ## Production rollout checklist (framework-site + framework-backend + notes)
 

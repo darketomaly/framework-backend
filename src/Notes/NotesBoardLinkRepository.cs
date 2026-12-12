@@ -29,17 +29,20 @@ public sealed class PostgresNotesBoardLinkRepository : INotesBoardLinkRepository
         {
             await using var command = new NpgsqlCommand(
                 """
-                SELECT owner_user_id,
-                       workspace_id,
-                       board_id,
-                       board_title,
-                       source_document_updated_at,
-                       depth
-                FROM notes_board_index
-                WHERE board_id = @boardId
-                ORDER BY source_document_updated_at DESC,
-                         owner_user_id,
-                         workspace_id
+                SELECT board.owner_user_id,
+                       board.workspace_id,
+                       board.board_id,
+                       board.board_title,
+                       document.updated_at,
+                       board.depth
+                FROM notes_board_index board
+                JOIN notes_documents document
+                  ON document.user_id = board.owner_user_id
+                 AND document.workspace_id = board.workspace_id
+                WHERE board.board_id = @boardId
+                ORDER BY document.updated_at DESC,
+                         board.owner_user_id,
+                         board.workspace_id
                 LIMIT 2
                 """,
                 database);
