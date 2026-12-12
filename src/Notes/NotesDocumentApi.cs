@@ -338,6 +338,12 @@ public static class NotesDocumentApi
 
         if (!isScopedWrite)
         {
+            if (NotesAssetReferences.HasReferenceFields(payload.Document))
+            {
+                var assetError = await ValidateAssetReferencesAsync(context, authResult.User.Id, workspaceId,
+                    authResult.User.Id, null, payload.Document.GetRawText(), cancellationToken);
+                if (assetError is not null) return assetError;
+            }
             return await HandleUnscopedWriteAsync(
                 authResult.User.Id,
                 workspaceId,
@@ -444,11 +450,18 @@ public static class NotesDocumentApi
                 });
             }
 
+            var mergedJson = mergedDocument.ToJsonString();
+            if (NotesAssetReferences.HasReferenceFields(payload.Document))
+            {
+                var assetError = await ValidateAssetReferencesAsync(context, targetOwnerUserId, workspaceId,
+                    authResult.User.Id, current.DocumentJson, mergedJson, cancellationToken);
+                if (assetError is not null) return assetError;
+            }
             var saveResult = await notesDocumentService.SaveAsync(
                 targetOwnerUserId,
                 workspaceId,
                 payload.BaseVersion.Value,
-                mergedDocument.ToJsonString(),
+                mergedJson,
                 cancellationToken,
                 CreateSaveIdentity(payload, authResult.User.Id, targetOwnerUserId, workspaceId, scopeRootBoardId));
             if (saveResult.Status == NotesSaveStatus.Saved && saveResult.Current is not null)
@@ -499,6 +512,31 @@ public static class NotesDocumentApi
                     message = "Notes storage is unavailable right now."
                 },
                 statusCode: StatusCodes.Status503ServiceUnavailable);
+        }
+    }
+
+    private static async Task<IResult?> ValidateAssetReferencesAsync(HttpContext context, long owner,
+        string workspace, long actor, string? currentJson, string incomingJson, CancellationToken token)
+    {
+        var validator = context.RequestServices.GetService<INotesAssetReferenceValidator>();
+        if (validator is null)
+            return Results.Json(new NotesAssetError("asset_storage_not_configured",
+                "Asset reference validation is not configured."), statusCode: 503);
+        try
+        {
+            await validator.ValidateAsync(owner, workspace, actor, currentJson, incomingJson, token);
+            return null;
+        }
+        catch (NotesAssetException exception)
+        {
+            if (exception.Status >= 500) Console.WriteLine($"[NotesDocumentApi] Asset validation failed: {exception.Code}");
+            return Results.Json(new NotesAssetError(exception.Code, exception.Message), statusCode: exception.Status);
+        }
+        catch (NotesRepositoryUnavailableException)
+        {
+            Console.WriteLine("[NotesDocumentApi] Asset metadata validation is unavailable.");
+            return Results.Json(new NotesAssetError("asset_metadata_unavailable",
+                "Asset metadata storage is unavailable."), statusCode: 503);
         }
     }
 

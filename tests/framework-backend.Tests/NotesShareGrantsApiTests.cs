@@ -431,7 +431,10 @@ public sealed partial class NotesShareGrantsApiTests
     private static async Task<TestFixture> CreateFixtureAsync(
         INotesDocumentRepository? documentRepository = null,
         INotesShareGrantRepository? grantRepository = null,
-        INotesCollaboratorRepository? collaboratorRepository = null)
+        INotesCollaboratorRepository? collaboratorRepository = null,
+        NotesAssetOptions? assetOptions = null,
+        INotesAssetRepository? assetRepository = null,
+        INotesAssetObjectStore? assetStore = null)
     {
         var builder = WebApplication.CreateBuilder();
         builder.WebHost.UseTestServer();
@@ -459,11 +462,24 @@ public sealed partial class NotesShareGrantsApiTests
             collaboratorRepository ?? new InMemoryNotesCollaboratorRepository(documents, grants));
         builder.Services.AddSingleton<INotesAuthorizationResolver, NotesAuthorizationResolver>();
         builder.Services.AddSingleton<INotesPublicUserLookupClient>(lookup);
+        if (assetOptions is not null)
+        {
+            assetOptions.ValidateLimits();
+            builder.Services.AddSingleton(assetOptions);
+            builder.Services.AddSingleton(TimeProvider.System);
+            builder.Services.AddSingleton<INotesAssetRepository>(assetRepository ?? new TestAssetRepository());
+            builder.Services.AddSingleton<INotesAssetObjectStore>(assetStore ?? new TestAssetStore());
+            builder.Services.AddSingleton<NotesAssetAuthorization>();
+            builder.Services.AddSingleton<NotesAssetWorkLimiter>();
+            builder.Services.AddSingleton<NotesAssetService>();
+            builder.Services.AddSingleton<INotesAssetReferenceValidator, NotesAssetReferenceValidator>();
+        }
 
         var app = builder.Build();
         app.UseCors();
         NotesDocumentApi.Configure(app);
         NotesShareGrantsApi.Configure(app);
+        if (assetOptions is not null) NotesAssetsApi.Configure(app);
         await app.StartAsync();
 
         return new TestFixture(app, app.GetTestClient(), documents, lookup);

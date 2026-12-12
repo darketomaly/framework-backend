@@ -16,6 +16,14 @@ public class Program
         builder.Services.AddSingleton<INotesCollaboratorRepository, PostgresNotesCollaboratorRepository>();
         builder.Services.AddSingleton<INotesAuthorizationResolver, NotesAuthorizationResolver>();
         builder.Services.AddSingleton<INotesPublicUserLookupClient, GitHubNotesPublicUserLookupClient>();
+        builder.Services.AddSingleton(NotesAssetOptions.Read(builder.Configuration));
+        builder.Services.AddSingleton(TimeProvider.System);
+        builder.Services.AddSingleton<INotesAssetRepository, PostgresNotesAssetRepository>();
+        builder.Services.AddSingleton<INotesAssetObjectStore, S3NotesAssetObjectStore>();
+        builder.Services.AddSingleton<NotesAssetWorkLimiter>();
+        builder.Services.AddSingleton<NotesAssetAuthorization>();
+        builder.Services.AddSingleton<NotesAssetService>();
+        builder.Services.AddSingleton<INotesAssetReferenceValidator, NotesAssetReferenceValidator>();
         builder.Services.AddCors(options =>
         {
             options.AddPolicy("Website", policy =>
@@ -64,6 +72,7 @@ public class Program
         NotesUserSuggestionsApi.Configure(app);
         NotesShareGrantsApi.Configure(app);
         NotesBoardLinksApi.Configure(app);
+        NotesAssetsApi.Configure(app);
 
         app.Run();
     }

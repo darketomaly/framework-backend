@@ -152,7 +152,7 @@ The existing board-index migration/backfill **must be applied before deploying t
 
 Entries deduplicate by principal user ID, not login; overlapping access uses `editor` over `viewer`. The newest active grant's `updatedAt` (then grant ID) supplies the profile. Legacy missing logins/avatars remain `null`, never an invented GitHub identity. Sources remain separate: removing a direct grant does not remove another inherited source. Owners receive the actual grant ID and granting board for each source; revoke that ID with the existing DELETE endpoint, then refresh effective results. Non-owners receive no management controls/IDs (`canManageSharing`/`canManage` false, `grantId` null). `grantingScope` is null when that actor cannot read the ancestor; neither its ID nor title is exposed. Readable source scopes may be shown without implying management access.
 
-Revoked grants and grants linked to non-accepted invitations neither authorize listing nor appear in either response. No `view` means direct-only, including for current Notes clients; inherited avatars/manage-access wiring is deliberately left to Notes prompt 2C.2. Error bodies retain `{ error, message }` (`NotesSharingErrorResponseDto`): 401 unauthorized, 403 forbidden, 400 invalid board/view, 409 document not initialized, and 503 storage unavailable. Full owner/restricted-reader/empty/error examples live in `tests\framework-backend.Tests\Fixtures\notes-effective-collaborators.v1.json` and are checked against real API responses.
+Revoked grants and grants linked to non-accepted invitations neither authorize listing nor appear in either response. No `view` means direct-only; Notes 2C.2 now opts into effective listing for inherited avatars and granting-source management. Error bodies retain `{ error, message }` (`NotesSharingErrorResponseDto`): 401 unauthorized, 403 forbidden, 400 invalid board/view, 409 document not initialized, and 503 storage unavailable. Full owner/restricted-reader/empty/error examples live in `tests\framework-backend.Tests\Fixtures\notes-effective-collaborators.v1.json` and are checked against real API responses.
 
 **Isolated PostgreSQL evidence:** a disposable loopback PostgreSQL 17 fixture has 100 boards / 1,000 items (901 notes of 2,048 characters), ten effective grants, 5,000 revoked rows for the shared actor and 20,000 unrelated active grants. The selected document's PostgreSQL text representation is 1,903,091 bytes. Measurements exclude one-time document schema initialization:
 
@@ -168,6 +168,79 @@ Revoked grants and grants linked to non-accepted invitations neither authorize l
 `PostgresCollaborators_QueryPlansAndAccess` captures actual API SQL through Npgsql tracing and emits plans/counts. It also executes that SQL under a transactional probe role granted only document identity columns, verifies it succeeds, and verifies reading `document` is denied. The companion real-PostgreSQL contract test covers owner/shared access, strongest roles/profile selection, hidden/readable ancestors, nullable legacy profiles, source invitation states, revoke/invite/role changes, cross-owner/workspace denial, hierarchy moves and deletion.
 
 Run the coupled unit cases with `dotnet test 'tests\framework-backend.Tests\framework-backend.Tests.csproj' --filter 'FullyQualifiedName~Notes'`. For the two database cases, explicitly set `DATABASE_URL` and `NOTES_TEST_DATABASE_URL` to the **same new disposable** `127.0.0.1` database with a `notes_save_test_` name, then run `dotnet test 'tests\framework-backend.Tests\framework-backend.Tests.csproj' --filter 'FullyQualifiedName~PostgresCollaborators_' --logger 'console;verbosity=detailed'`. They skip without that opt-in and require a fixture superuser to create/roll back the probe role. Never use Railway, credentials from production, or an existing database; dispose of the owned cluster afterward.
+
+### Authorized private assets (2E.1)
+
+**Backend foundation complete locally; production storage is not provisioned or enabled.** The selected provider is a private Railway S3-compatible bucket in the existing project, accessed only by the backend. This does not change Notes image creation/rendering: frontend integration and the canonical document migration belong to 2E.2; legacy data-URL migration/recovery belongs to 2E.3.
+
+`src\Notes\Assets` separates contracts/configuration, bounded raster validation, concurrency leases, S3 I/O, PostgreSQL reservations, current-reference authorization, document attachment validation, service orchestration and HTTP endpoints. There is no production filesystem, memory-store or data-URL fallback.
+
+#### Provider, ownership and costs
+
+Verified against Railway's [storage bucket documentation](https://docs.railway.com/storage-buckets), [bucket billing](https://docs.railway.com/storage-buckets/billing) and [plan pricing](https://docs.railway.com/pricing/plans):
+
+- Buckets are private, support authenticated S3 PUT/GET, and require public-network access; they cannot use Railway private networking. New buckets normally use virtual-hosted addressing; older buckets may require path style. Use the endpoint, region and addressing mode from that bucket's credentials tab, not an assumed AWS region.
+- The Railway project/environment administrator owns provisioning, billing, secret rotation and backup approval. Use separate buckets/credentials for staging and production. Only the backend receives `BUCKET`, `ENDPOINT`, `REGION`, `ACCESS_KEY_ID` and `SECRET_ACCESS_KEY`; never expose credentials in Notes/Astro public variables, logs or browser responses.
+- Storage is **$0.015/GB-month**, with fractional aggregate GB-month usage rounded up. Bucket API operations and bucket egress are free. **Backend service egress is $0.05/GB**: uploading to the bucket and proxying bytes to browsers both count. Compute/RAM, independent backups, plan minimums and applicable credits are additional. For example, 10 GB-month retained plus 10 GB uploaded and 50 GB proxied downloads is approximately **$3.15 before those additions/credits**, not a production workload estimate.
+- Buckets have no automatic backups/snapshots, object versioning or object locks. Bucket-deletion restoration is limited to 52 hours and is **not** a backup plan. Free/trial/hard usage limits can suspend uploads/reads. Do not enable assets until storage availability, billing ownership and independent recovery are approved.
+
+#### Configuration and limits
+
+ASP.NET configuration section `NotesAssets` maps to these environment variables. `NotesAssets__Enabled` defaults to `false`; enabling without complete valid private S3 configuration produces explicit **503** errors, never local success.
+
+| Variable | Required value/default |
+|---|---|
+| `NotesAssets__Enabled` | `false`; enable only after the readiness gate |
+| `NotesAssets__Endpoint` | Bucket's HTTPS root endpoint, for example `https://t3.storageapi.dev` |
+| `NotesAssets__Bucket` | Exact private bucket name |
+| `NotesAssets__Region` | Bucket's signing region; default `auto` |
+| `NotesAssets__AccessKeyId`, `NotesAssets__SecretAccessKey` | Backend-only secret references selected in Railway |
+| `NotesAssets__ForcePathStyle` | `false` for virtual-hosted addressing; follow the credentials tab |
+| `NotesAssets__MaxBytes` | 10 MiB per object; manifest bodies have a separate 4 KiB cap |
+| `NotesAssets__MaxDimension`, `NotesAssets__MaxDecodedPixels`, `NotesAssets__MaxFrames` | 8192 per dimension, 16,777,216 total frame pixels, 64 frames |
+| `NotesAssets__MaxConcurrentWrites`, `NotesAssets__MaxWritesPerActor` | 2 / 2 |
+| `NotesAssets__MaxConcurrentReads`, `NotesAssets__MaxReadsPerActor` | 8 / 4 |
+| `NotesAssets__MaxOwnerBytes`, `NotesAssets__MaxPendingPerActor` | 1 GiB retained reservations per owner/workspace; 32 unexpired pending/uploaded reservations per actor in that scope |
+| `NotesAssets__DeadlineSeconds`, `NotesAssets__UploadLifetimeHours` | 30 seconds per request; 24-hour unfinalized reservation lifetime |
+| `NotesAssets__ContentTypes__0` through `__3` | Defaults: `image/png`, `image/jpeg`, `image/webp`, `image/gif`; only subsets of these raster formats are allowed |
+
+Unsafe resource settings fail startup validation. Concurrency is nonqueued and **per backend process**: extra replicas multiply these limits, while PostgreSQL reservation/quota checks remain transactional across replicas. Leases include HTTP response delivery, not just object fetch, so slow consumers cannot accumulate unbounded large response buffers. Requests have cancellable I/O/body deadlines; native frame decoding checks cancellation between frames rather than preempting a frame. Dimensions and the total frame-pixel budget are checked **before pixel allocation**, then every detected frame must fully decode. GIF container descriptors are also checked directly because decoder metadata clips oversized encoded frame bounds to the logical canvas; malformed/incomplete containers and mismatched frame counts fail closed. Choose deployment memory/concurrency and upload deadlines for the expected network speeds.
+
+Untrusted asset decoding uses MIT-licensed **SkiaSharp 4.159.0** with its Linux native dependency included. AWS SDK **4.0.104.12** retains .NET 8-compatible dependencies. The existing unrelated ImageSharp dependency/advisories remain unchanged; it is not used for this upload boundary. No license checks or unsupported-framework warnings are suppressed.
+
+#### Lifecycle and wire contract
+
+All endpoints require the existing shared authenticated session cookie and Notes credentialed CORS. Success is `{ contractVersion: "notes-assets.v1", asset: { assetId, ownerUserId, workspaceId, contentType, byteLength, sha256, state, width, height, expiresAt } }`; finalized `expiresAt` is null. Errors retain `{ error, message }`.
+
+| Endpoint | Behavior |
+|---|---|
+| `POST /v1/notes/assets` | JSON `{ assetId, workspaceId, ownerUserId?, boardId, contentType, byteLength, sha256 }`; reserve a client-generated UUID, exact size and hexadecimal SHA-256 |
+| `PUT /v1/notes/assets/{assetId}/content` | Raw image bytes with matching Content-Type/length/hash; fully validate, persist private S3 bytes, then acknowledge uploaded metadata |
+| `POST /v1/notes/assets/{assetId}/finalize` | JSON `{}`; read back and verify retained bytes before committing finalized metadata |
+| `GET /v1/notes/assets/{assetId}` | Omit `boardId` for reserving-actor staging status with current upload permission; supply `?boardId={boardId}` for current-reference read authorization, including creators who are now viewers |
+| `GET /v1/notes/assets/{assetId}/content?boardId={boardId}` | Finalized bytes only, with a current committed reference in this exact board and current read permission |
+
+UUIDs are permanently bound to owner/workspace/creator/original upload board/type/size/hash. Identical reservation/upload/finalize retries reuse the identity; different content/context returns **409**. Replaying upload after finalization verifies input without overwriting the object; replaying finalize returns the committed acknowledgement. A lost object-store response or failed metadata commit retains retryable state, not a duplicate asset. The object key is deterministic (`notes/v1/{owner}/{assetId}/{sha256}`); clients cannot PUT directly to it.
+
+Owners can stage their first Home image before a document exists. Shared editors must still have edit access to the original upload board; viewers cannot upload, and only the reserving actor can upload/finalize. Long object operations recheck current permission before acknowledgement. Byte reads recheck references/permissions before **and after** fetching bytes, so an observed move/removal/revocation during a held read prevents delivery. Merely knowing an asset ID, owning its original upload board, or retaining an old URL does not authorize a read.
+
+Both owner and scoped document saves validate **new/moved/copied** image `assetId` and group `backgroundAssetId` references. They must name finalized assets in the destination owner/workspace, and the destination must be editable. Owners may attach their own assets; shared actors need an authorized currently unreferenced staged upload or an existing source reference they can currently read. Even the original uploader cannot reattach an asset currently referenced only in an unreadable board using their old upload-board permission. This prevents guessing a private asset into an editable shared board. Unchanged private references outside a collaborator's scope do not require that collaborator to read them. Legacy no-asset saves require no new asset services/storage reads, and existing document CAS/save identities remain intact.
+
+Reads are `private, no-store`; bytes use fixed validated raster MIME, `nosniff` and a sandbox CSP. Permanent public/presigned URLs are not issued or persisted. Common failures include **400** invalid manifests/references, **401** missing session, **403** denied access, **409** conflicting identity/incomplete upload/quota, **410** expired upload, **413** resource limits, **415** invalid raster/type, **429** busy (`Retry-After: 1`), **503** provider/metadata/integrity/configuration failure and **504** deadline exhaustion. A deadline after response headers aborts incomplete delivery rather than substituting success or a different image.
+
+#### Retention, migration and readiness
+
+`src\Database\Migrations\20261212_notes_assets.sql` adds immutable-identity reservation metadata and an owner/workspace quota index; it does not bump the canonical Notes document schema. Apply it through the authorized migration process before enabling assets. Runtime initialization embeds the same additive SQL, following existing Notes repositories.
+
+No object deletion, orphan collection or bucket expiry rule is enabled. Expired/unreferenced reservations still count toward retained-byte quota because bytes may exist after a lost acknowledgement. Finalized assets and metadata remain available for retained document backups. The matching rollback intentionally retains the table/data; it is an application rollback, **not** destructive storage cleanup or a document downgrade.
+
+Before enabling production or 2E.2 rollout, obtain provisioning/secret/billing approval, verify actual private Railway PUT/GET/retry behavior and the deployed Linux decoder, and establish independent object backup plus coordinated database/object restore. Preserve object keys, MIME, length and SHA-256; verify every restored document reference against restored metadata/bytes. Database backups alone are insufficient. Do not retire bytes/metadata before all referencing backups expire, and do not roll back to a reader that drops asset references after 2E.2. Production migration/cleanup remains explicitly unauthorized; 2E.3 supplies the resumable migration/recovery rehearsal.
+
+#### Isolated verification
+
+**35 focused asset cases pass**, including actual S3 SDK requests against a restartable loopback filesystem-backed **test fixture**, lost-response retry, full pixel/frame/encoded-GIF-bound validation, exact quotas, creator-to-viewer metadata transitions, shared/current-reference denials, private-reference attachment rejection (including the original uploader after a private move), held-read revocation/moves and slow HTTP-delivery leases. Two cases use actual disposable PostgreSQL for concurrent reservations, retention-preserving rollback and metadata/document/object survival across service restarts. This is not a production filesystem adapter or proof of actual Railway durability.
+
+Run `dotnet test 'tests\framework-backend.Tests\framework-backend.Tests.csproj' --filter 'FullyQualifiedName~Asset'`. The two database cases require `DATABASE_URL` and `NOTES_TEST_DATABASE_URL` set to the same **new disposable loopback** database with a `notes_save_test_` name; never use production or an existing database. The coupled Notes run passes **91 cases with five PostgreSQL skips**; the two asset database cases pass separately, for **93 distinct verified cases**. Linux Release publishing succeeds and contains `libSkiaSharp.so`, SkiaSharp and the S3 SDK; actual Linux execution/provider verification remains the staging readiness gate.
 
 ### Required environment variables for notes auth
 
@@ -198,6 +271,7 @@ Apply the SQL migration file:
 - `src/Database/Migrations/20261206_notes_sharing_stage3_data_foundation.sql`
 - `src/Database/Migrations/20261207_notes_board_index_foundation.sql`
 - `src/Database/Migrations/20261211_notes_save_identity.sql`
+- `src\Database\Migrations\20261212_notes_assets.sql` (before enabling private assets)
 
 Matching rollback scripts:
 
@@ -205,6 +279,7 @@ Matching rollback scripts:
 - `src/Database/Migrations/20261206_notes_sharing_stage3_data_foundation.rollback.sql`
 - `src/Database/Migrations/20261207_notes_board_index_foundation.rollback.sql`
 - `src/Database/Migrations/20261211_notes_save_identity.rollback.sql`
+- `src\Database\Migrations\20261212_notes_assets.rollback.sql` (retains asset metadata and bytes)
 
 The save-identity migration adds nullable `save_id UUID`, `save_actor_user_id BIGINT` and `save_fingerprint TEXT` columns to `notes_documents`; document JSON, versions and existing rows are unchanged. Runtime schema initialization mirrors the additions. Prefer retaining these additive columns when rolling back the app. Dropping them removes only replay metadata, not notes, and must happen after code requiring them is rolled back.
 

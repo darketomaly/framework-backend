@@ -12,6 +12,9 @@
         <PackageReference Include="Microsoft.AspNetCore.OpenApi" Version="8.0.28"/>
         <PackageReference Include="Npgsql" Version="8.0.6" />
         <PackageReference Include="SixLabors.ImageSharp" Version="3.1.7" />
+        <PackageReference Include="SkiaSharp" Version="4.159.0" />
+        <PackageReference Include="SkiaSharp.NativeAssets.Linux.NoDependencies" Version="4.159.0" />
+        <PackageReference Include="AWSSDK.S3" Version="4.0.104.12" />
         <PackageReference Include="Swashbuckle.AspNetCore" Version="6.6.2"/>
     </ItemGroup>
 
@@ -23,6 +26,7 @@
 
     <ItemGroup>
       <EmbeddedResource Include="src\Integrations\EmailTemplates\*.html" LogicalName="framework_backend.EmailTemplates.%(Filename)%(Extension)" />
+      <EmbeddedResource Include="src\Database\Migrations\20261212_notes_assets.sql" LogicalName="framework_backend.NotesAssetsSchema.sql" />
     </ItemGroup>
 
     <ItemGroup>
