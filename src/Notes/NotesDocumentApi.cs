@@ -436,6 +436,9 @@ public static class NotesDocumentApi
                     statusCode: StatusCodes.Status403Forbidden);
             }
 
+            if (NotesDocumentContracts.IsAssetSchemaDowngrade(currentDocumentElement, payload.Document))
+                return UnsupportedDocumentSchemaResponse();
+
             if (!NotesDocumentScope.TryMergeScopedDocument(
                     currentDocumentNode,
                     scopeRootBoardId,
@@ -464,6 +467,7 @@ public static class NotesDocumentApi
                 mergedJson,
                 cancellationToken,
                 CreateSaveIdentity(payload, authResult.User.Id, targetOwnerUserId, workspaceId, scopeRootBoardId));
+            if (saveResult.Status == NotesSaveStatus.UnsupportedSchema) return UnsupportedDocumentSchemaResponse();
             if (saveResult.Status == NotesSaveStatus.Saved && saveResult.Current is not null)
             {
                 return BuildScopedSuccessResponse(
@@ -515,6 +519,12 @@ public static class NotesDocumentApi
         }
     }
 
+    private static IResult UnsupportedDocumentSchemaResponse() => Results.BadRequest(new
+    {
+        error = "unsupported_document_version",
+        message = "Reload the current Notes application before saving this upgraded document."
+    });
+
     private static async Task<IResult?> ValidateAssetReferencesAsync(HttpContext context, long owner,
         string workspace, long actor, string? currentJson, string incomingJson, CancellationToken token)
     {
@@ -556,6 +566,7 @@ public static class NotesDocumentApi
             documentJson,
             cancellationToken,
             saveIdentity);
+        if (saveResult.Status == NotesSaveStatus.UnsupportedSchema) return UnsupportedDocumentSchemaResponse();
         if (saveResult.Status == NotesSaveStatus.Saved && saveResult.Current is not null)
         {
             var current = saveResult.Current;

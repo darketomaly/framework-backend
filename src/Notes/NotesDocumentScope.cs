@@ -140,6 +140,14 @@ public static class NotesDocumentScope
             mergedMetadata["updatedAt"] = updatedAt;
         }
 
+        if (scopedDocument["version"] is JsonValue scopedVersion &&
+            scopedVersion.TryGetValue<int>(out var incomingVersion) &&
+            (!(merged["version"] is JsonValue currentVersion && currentVersion.TryGetValue<int>(out var storedVersion)) ||
+                incomingVersion > storedVersion))
+        {
+            merged["version"] = incomingVersion;
+        }
+
         mergedDocument = merged;
         return true;
     }

@@ -10,6 +10,15 @@ public static class NotesDocumentContracts
         "^[a-zA-Z0-9_-]{1,64}$",
         RegexOptions.Compiled | RegexOptions.CultureInvariant);
 
+    public static int ReadSchemaVersion(JsonElement document) =>
+        document.ValueKind == JsonValueKind.Object &&
+        document.TryGetProperty("version", out var version) &&
+        version.ValueKind == JsonValueKind.Number &&
+        version.TryGetInt32(out var value) ? value : 0;
+
+    public static bool IsAssetSchemaDowngrade(JsonElement current, JsonElement incoming) =>
+        ReadSchemaVersion(current) >= 2 && ReadSchemaVersion(incoming) < 2;
+
     public static bool TryNormalizeWorkspaceId(
         string? rawWorkspaceId,
         out string workspaceId,

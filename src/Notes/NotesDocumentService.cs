@@ -1,9 +1,12 @@
+using System.Text.Json;
+
 namespace framework_backend;
 
 public enum NotesSaveStatus
 {
     Saved,
-    Conflict
+    Conflict,
+    UnsupportedSchema
 }
 
 public sealed record NotesSaveResult(NotesSaveStatus Status, NotesDocumentSnapshot? Current);
@@ -72,6 +75,14 @@ public sealed class NotesDocumentService : INotesDocumentService
         if (current.Version != baseVersion)
         {
             return ResolveReplayOrConflict(current, baseVersion, saveIdentity);
+        }
+
+        using var incoming = JsonDocument.Parse(documentJson);
+        if (NotesDocumentContracts.ReadSchemaVersion(incoming.RootElement) < 2)
+        {
+            using var stored = JsonDocument.Parse(current.DocumentJson);
+            if (NotesDocumentContracts.IsAssetSchemaDowngrade(stored.RootElement, incoming.RootElement))
+                return new NotesSaveResult(NotesSaveStatus.UnsupportedSchema, current);
         }
 
         var updated = await _repository.UpdateIfVersionMatchesAsync(

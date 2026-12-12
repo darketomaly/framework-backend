@@ -8,6 +8,91 @@ namespace framework_backend.Tests;
 public sealed partial class NotesDocumentApiTests
 {
     [Theory]
+    [InlineData(false, 1)]
+    [InlineData(false, null)]
+    [InlineData(true, 1)]
+    [InlineData(true, null)]
+    public async Task PutDocument_OldClientsCannotOverwriteUpgradedDocuments(bool scoped, int? schemaVersion)
+    {
+        await using var fixture = await CreateFixtureAsync();
+        var owner = CreateSessionToken(7201);
+        var initial = new
+        {
+            version = 2,
+            rootBoard = new { id = "home", title = "Retained", items = Array.Empty<object>(), connections = Array.Empty<object>() },
+            boardPathIds = new[] { "home" }, selectedItemIds = Array.Empty<string>()
+        };
+        Assert.Equal(HttpStatusCode.OK, (await SendPutDocumentAsync(fixture.Client, owner,
+            JsonSerializer.Serialize(new { baseVersion = 0, document = initial }))).StatusCode);
+        fixture.ShareGrantRepository.AddGrant(new NotesShareGrantContext(
+            OwnerUserId: 7201, WorkspaceId: "default", ScopeRootBoardId: "home", PrincipalUserId: 7202,
+            Role: NotesSharingRole.Editor, InvitationStatus: NotesInvitationStatus.Accepted));
+        var outdated = new Dictionary<string, object>
+        {
+            ["rootBoard"] = new { id = "home", title = "Overwrite", items = Array.Empty<object>(), connections = Array.Empty<object>() },
+            ["boardPathIds"] = new[] { "home" }
+        };
+        if (schemaVersion.HasValue) outdated["version"] = schemaVersion.Value;
+        var response = await SendPutDocumentAsync(fixture.Client, scoped ? CreateSessionToken(7202) : owner,
+            JsonSerializer.Serialize(new
+            {
+                baseVersion = 1, ownerUserId = scoped ? (long?)7201 : null,
+                scopeRootBoardId = scoped ? "home" : null, document = outdated
+            }));
+        Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
+        using var error = JsonDocument.Parse(await response.Content.ReadAsStringAsync());
+        Assert.Equal("unsupported_document_version", error.RootElement.GetProperty("error").GetString());
+        var get = new HttpRequestMessage(HttpMethod.Get, "/v1/notes/document");
+        get.Headers.Add("Cookie", $"{SessionCookieName}={owner}");
+        using var stored = JsonDocument.Parse(await (await fixture.Client.SendAsync(get)).Content.ReadAsStringAsync());
+        Assert.Equal(1, stored.RootElement.GetProperty("version").GetInt64());
+        Assert.Equal(2, stored.RootElement.GetProperty("document").GetProperty("version").GetInt32());
+        Assert.Equal("Retained", stored.RootElement.GetProperty("document").GetProperty("rootBoard").GetProperty("title").GetString());
+    }
+
+    [Fact]
+    public async Task PutDocument_SharedSchemaUpgradePreservesTheOwnerDocumentAndAllowsCurrentClients()
+    {
+        await using var fixture = await CreateFixtureAsync();
+        var owner = CreateSessionToken(7201);
+        var child = new { id = "child", title = "Child", items = Array.Empty<object>(), connections = Array.Empty<object>() };
+        var initial = new
+        {
+            version = 1,
+            rootBoard = new
+            {
+                id = "home", title = "Home",
+                items = new object[] { new { id = "group", type = "group", backgroundImageUrl = "data:image/png;base64,original", board = child } },
+                connections = Array.Empty<object>()
+            },
+            boardPathIds = new[] { "home" }, selectedItemIds = Array.Empty<string>()
+        };
+        Assert.Equal(HttpStatusCode.OK, (await SendPutDocumentAsync(fixture.Client, owner,
+            JsonSerializer.Serialize(new { baseVersion = 0, document = initial }))).StatusCode);
+        fixture.ShareGrantRepository.AddGrant(new NotesShareGrantContext(
+            OwnerUserId: 7201, WorkspaceId: "default", ScopeRootBoardId: "child", PrincipalUserId: 7202,
+            Role: NotesSharingRole.Editor, InvitationStatus: NotesInvitationStatus.Accepted));
+        var shared = await SendPutDocumentAsync(fixture.Client, CreateSessionToken(7202), JsonSerializer.Serialize(new
+        {
+            baseVersion = 1, ownerUserId = 7201, scopeRootBoardId = "child",
+            document = new { version = 2, rootBoard = child, boardPathIds = new[] { "child" } }
+        }));
+        Assert.Equal(HttpStatusCode.OK, shared.StatusCode);
+        using var sharedJson = JsonDocument.Parse(await shared.Content.ReadAsStringAsync());
+        Assert.Equal(2, sharedJson.RootElement.GetProperty("document").GetProperty("version").GetInt32());
+        var get = new HttpRequestMessage(HttpMethod.Get, "/v1/notes/document");
+        get.Headers.Add("Cookie", $"{SessionCookieName}={owner}");
+        using var stored = JsonDocument.Parse(await (await fixture.Client.SendAsync(get)).Content.ReadAsStringAsync());
+        var full = stored.RootElement.GetProperty("document");
+        Assert.Equal(2, full.GetProperty("version").GetInt32());
+        Assert.Equal("home", full.GetProperty("rootBoard").GetProperty("id").GetString());
+        Assert.Equal("data:image/png;base64,original",
+            full.GetProperty("rootBoard").GetProperty("items")[0].GetProperty("backgroundImageUrl").GetString());
+        Assert.Equal(HttpStatusCode.OK, (await SendPutDocumentAsync(fixture.Client, owner,
+            JsonSerializer.Serialize(new { baseVersion = 2, document = full }))).StatusCode);
+    }
+
+    [Theory]
     [InlineData(false)]
     [InlineData(true)]
     public async Task PutDocument_ReplayDoesNotDuplicateOrOverwriteLaterWrites(bool newerWrite)
