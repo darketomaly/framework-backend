@@ -195,7 +195,7 @@ Run those cases with `dotnet test 'tests\framework-backend.Tests\framework-backe
 
 ### Authorized private assets
 
-The backend supports authenticated private assets in a Railway S3-compatible bucket, accessed only by the backend. Notes can create finalized references behind its separate readiness flag; legacy data-URL bulk migration/recovery remains separate work. Deployment configuration, provider/Linux behavior and coordinated backup readiness must be verified against the actual environment; isolated local tests do not establish those guarantees.
+The backend supports authenticated private assets in a Railway S3-compatible bucket, accessed only by the backend. Notes can create finalized references behind its separate readiness flag. Bulk legacy conversion is superseded by the operator's explicitly approved future fresh-scope start; existing legacy content stays readable until deliberately removed. Deployment configuration, provider/Linux behavior and coordinated backup readiness must be verified against the actual environment; isolated local tests do not establish those guarantees.
 
 `src\Notes\Assets` separates contracts/configuration, bounded raster validation, concurrency leases, S3 I/O, PostgreSQL reservations, current-reference authorization, document attachment validation, service orchestration and HTTP endpoints. There is no production filesystem, memory-store or data-URL fallback.
 
@@ -354,6 +354,32 @@ git --no-pager diff --check
 ```
 
 The existing `obj` build directory keeps fixture scratch files inside the repository; S3 fixtures delete their own files. Dependencies must already be restored for `--no-restore`. PostgreSQL cases explicitly skip without the test connection opt-in: their SQL dependencies are identified above, but this command does not execute or validate those database migrations/rollbacks. These checks do not start the production bot/API or verify deployed SQL, credentials, private storage or backup recovery.
+
+For actual PostgreSQL checks, supply **identical standard Npgsql strings** in `DATABASE_URL` and `NOTES_TEST_DATABASE_URL`, not PostgreSQL URLs: `Host=127.0.0.1;Port=<owned-port>;Database=notes_save_test_<unique>;Username=<fixture-user>;Password=<fixture-password>;Pooling=false`. Create a new owned disposable database for **each group** below, using only fixture credentials. Never use Railway or an existing database. Independent receipt/sharing fixture classes create/migrate the same tables; a parallel all-class run against one database can collide in PostgreSQL's type catalog. That is a fixture-isolation failure, not evidence of a production save defect.
+
+| Separate fresh database | `dotnet test` filter |
+|---|---|
+| Sharing/index/link | `FullyQualifiedName~PostgresBoardIndex|FullyQualifiedName~PostgresCollaborators|FullyQualifiedName~NotesBoardLinksApiTests` |
+| Save receipt migration/replay | `FullyQualifiedName~PostgresSaveIdentity_` |
+| Asset reservation/retention/restart | `FullyQualifiedName~Asset_Postgres_|FullyQualifiedName~Asset_RealPostgresAndS3Sdk_` |
+
+Use the existing test project, `--no-restore` and detailed console logging for query-plan evidence. Dispose only of the owned fixture databases/cluster after checks; do not stop other services on the shared machine.
+
+### Phase-2 verification and live handoff (2F.3)
+
+Backend source is unchanged from 2F.1 commit `598a8d9`. Release build passes with pre-existing unrelated warnings. Database-free Notes tests pass **103**, explicitly skipping ten PostgreSQL cases; the two retained Word-generator cases also pass. Separate new PostgreSQL 17.12 databases pass **12 sharing/index/link, one receipt and two asset cases**, covering all ten skipped database cases. No production SQL, deployment, data reset, dependency or schema change is performed.
+
+The same 100-board/901-note/1,903,091-byte PostgreSQL-text fixture, `fsync=on` and `synchronous_commit=on`, confirms **zero index changes for content/geometry**, then one update/two updates/two deletes/two inserts for rename/subtree move/delete/create. Reapplication leaves document JSON/version/timestamp/`xmin` unchanged. Owner/shared effective reads each execute **one SQL query, zero document-body reads/bytes and ten returned rows**; both plans have 16 buffer hits and zero physical reads (execution samples 0.395/0.223 ms). The prior indexed sample had 17 hits; the pre-index shared path had three queries, one 1.9 MB body, 5,006 returned rows and 420 summed hits.
+
+Eight warm rollback save samples after three warmups give median execution/trigger **100.169/82.031 ms**, compared with 2F.1's **124.471/113.211 ms**. There is no simulated network delay and no new backend optimization; timing variation must not be credited to 2F.3. Eliminated row/body access is the robust result. Full-document JSON storage and hierarchy traversal still remain.
+
+The companion Notes plan owns pooled three-run browser measurements, actual acknowledged Saved timing and the full retirement map. Notes/site builds and the real built `ToolEmbed` integration pass with mocked auth/document APIs, not production OAuth/provider verification. Local completion does **not** clear these rollout gates:
+
+- Notes/site runtime npm audits report five moderate / seven (four moderate, three high) package findings respectively. They are advisories, not verified exploitable application bugs; supported dependency remediation and build/host revalidation remain required. Do not blindly force a suggested downgrade. Backend's transitive NuGet audit reports no indexed vulnerable packages, not complete security assurance.
+- Operator-reported private uploads and six-day database snapshots do not prove independent retained object copies or coordinated restore. Job/destination, actual Railway retry/readback, deployed-Linux decoding and reference/hash-verified DB/object recovery remain unverified, not proven absent. Keep historical metadata/bytes; no object expiry/orphan cleanup.
+- Current **400 `unsupported_document_version`** protects schema-2 snapshots against downgrade only. Future **409 `collaboration_required`**, exact approved empty-scope activation, transactional stale-writer fencing and repeat activation without resetting accepted live edits remain unimplemented.
+
+Phase 3 must replace activated scopes' `NotesDocumentApi`/service/repository JSON-CAS/latest-receipt writer and JSON-derived board-index trigger with authoritative structural rows, per-note text journal/checkpoints, durable receipts/outbox and recovery epoch. Retain an authorized stale-write rejection boundary and other accounts' data, not a second snapshot writer or reverse live-to-JSON materializer. Retarget `NotesCollaboratorRepository`/`NotesBoardLinkRepository` to live ancestry metadata while retaining effective-sharing contracts/grant storage. Replace JSON-based asset reference/membership traversal in `NotesAssetReferenceValidator`, `NotesAssetReferences` and `NotesAssetAuthorization`; retain immutable asset identities, S3/raster/quota limits and post-I/O ACL checks. Current bootstrap/receipt SQL remains required until that coordinated replacement is verified. No live schema/transport or production activation is added here; phase 3 remains not started.
 
 ## Production rollout checklist (framework-site + framework-backend + notes)
 
