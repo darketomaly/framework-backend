@@ -91,6 +91,9 @@ The backend now exposes account-scoped notes document persistence for `notes.dar
     - `ownerUserId` (optional): target owner account for shared collaboration sessions.
     - `boardId` (optional for owner, required for shared sessions): scope root board id used for access enforcement.
   - Enforces hierarchical read access using the same scoped authorization resolver as document endpoints.
+- `GET /v1/notes/boards?query=<title>&limit=<1-100>&cursor=<opaque>`
+  - Requires a verified authenticated session cookie; discovers the user's own and direct/inherited shared boards across owner/workspace scopes without a known board ID.
+  - Returns the `notes-accessible-boards.v1` metadata envelope described below. Does not load note bodies or call GitHub.
 - `GET /v1/notes/share/user-suggestions?q=<query>&limit=<1-10>`
   - Requires authenticated session cookie.
   - Proxies GitHub public user search for invite autocomplete suggestions.
@@ -118,6 +121,35 @@ The backend now exposes account-scoped notes document persistence for `notes.dar
   - Requires authenticated session cookie.
   - Revokes an active grant by id (owner-managed only).
   - Response shape: `{ grant }` (revoked grant snapshot).
+
+### Accessible board discovery (Boards 1)
+
+`NotesBoardsApi.cs` owns authenticated discovery; `NotesBoardListingContracts.cs` owns the versioned metadata and pagination contract; `NotesBoardListingRepository.cs` owns its read-only PostgreSQL query. One statement reads the existing board index, the current actor's active grants and their invitation status. It never selects document JSON, scans note bodies, creates documents or writes index/grant rows.
+
+```json
+{
+  "contractVersion": "notes-accessible-boards.v1",
+  "boards": [
+    { "ownerUserId": 7, "workspaceId": "default", "boardId": "home", "boardTitle": "Home", "effectiveRole": "owner" },
+    { "ownerUserId": 42, "workspaceId": "work", "boardId": "company", "boardTitle": "Company", "effectiveRole": "viewer" }
+  ],
+  "nextCursor": null
+}
+```
+
+The authenticated session alone selects the actor; `userId`, `ownerUserId` or `workspaceId` query hints cannot select another user's directory. Owners receive all indexed boards in their documents. Other actors receive only currently readable grant roots and descendants, with `editor` stronger than `viewer`. Overlapping grants deduplicate by `(ownerUserId, workspaceId, boardId)`, not board ID alone. Revoked grants, grants linked to non-accepted invitations and missing grant-root boards do not authorize discovery. Private siblings/ancestors and their names/IDs are never returned; there are no ancestry/path fields in this initial contract.
+
+`query` is an optional trimmed, case-insensitive **literal title substring**, limited to 120 characters without control characters; `%` and `_` are not wildcard operators. `limit` defaults to 50 and accepts 1-100. Pages put own boards first, then order by owner ID and ordinal workspace/board ID, so renames do not invalidate the sort position. The query fetches only `limit + 1` rows and returns at most `limit`; a non-null `nextCursor` indicates another page. No total-count scan or silently truncated all-board list is used.
+
+Cursors are opaque, bounded base64url continuation tokens tied to the authenticated actor and normalized query; changing the search/account requires restarting without a cursor. Page size may change. A cursor is **not authorization**: every page rechecks current grants and ancestry, including after revocation, moves or deletion. Paging is not a frozen directory snapshot; refresh from the first page to include new identities inserted before the current position. Clients should retain the full owner/workspace/board identity internally and recheck authorization through document loading before navigation.
+
+Responses use `Cache-Control: no-store`. Empty discovery is `200` with `boards: []` and `nextCursor: null`, not an invented Home or a document initialization. Invalid/repeated query parameters or malformed/cross-account/search-mismatched cursors return `400` with `invalid_query`, `invalid_limit` or `invalid_cursor`; missing/invalid/expired sessions return `401 unauthorized`. Authentication configuration and missing/unavailable storage fail explicitly with `503`, never a successful empty list or full-document fallback.
+
+The existing sharing and board-index migrations/indexes are prerequisites; no new schema, index, migration, environment variable or dependency is introduced. This is a backend foundation only: the Notes picker/safe navigation and actual-host integration remain Boards 2 and Boards 3.
+
+Focused API checks: use the database-free setup below with `--filter 'FullyQualifiedName~NotesBoardsApiTests'`. Real SQL access, role/invitation lifecycle, cross-owner/workspace identity, literal search, paging, move/deletion and metadata-only query-plan checks use `--filter 'FullyQualifiedName~PostgresBoardListing_'` against a **new disposable loopback** `notes_save_test_...` database. They reuse the sharing fixture and its existing migrations; the restricted PostgreSQL role cannot select note bodies. Without the explicit database opt-in those cases skip, rather than claiming database verification.
+
+Local Boards 1 verification passes 25 API cases, all three PostgreSQL 17.12 cases and the Release build. The SQL checks demonstrate one metadata-only statement per page and use of the existing grant indexes; they do not claim a production latency benchmark. The owned disposable cluster was stopped/removed afterward. No production SQL, deployment, Notes runtime or main-site change is made by this step.
 
 ### Indexed collaborator reads and effective contract
 
@@ -311,9 +343,9 @@ The SQL in `src\Database\Migrations` remains the ordered installation/upgrade co
 | Order | SQL file | Runtime/schema consumers | SQL execution consumers |
 |---|---|---|---|
 | 1 | `20261130_notes_documents.sql` | `PostgresNotesDocumentRepository` supports document, sharing and realtime APIs; the board-index migration references its document primary key | Manual deployment; sharing fixture and save regression below. Runtime `EnsureSchemaAsync` mirrors this schema rather than reading the file |
-| 2 | `20261201_notes_sharing_foundation.sql` | `PostgresNotesShareGrantRepository` and `PostgresNotesCollaboratorRepository` read grants and join invitation status for authorization/listing; grant mutations use the same tables | Manual deployment; sharing fixture. No runtime file loader or sharing-schema bootstrap |
+| 2 | `20261201_notes_sharing_foundation.sql` | `PostgresNotesShareGrantRepository`, `PostgresNotesCollaboratorRepository` and `PostgresNotesBoardListingRepository` read grants and invitation status for authorization/listing; grant mutations use the same tables | Manual deployment; sharing fixture. No runtime file loader or sharing-schema bootstrap |
 | 3 | `20261206_notes_sharing_stage3_data_foundation.sql` | `PostgresNotesShareGrantRepository` uses profile/audit columns for create/list/revoke; `PostgresNotesCollaboratorRepository` reads collaborator profiles | Manual deployment; sharing fixture. Requires the sharing foundation |
-| 4 | `20261207_notes_board_index_foundation.sql` | `PostgresNotesBoardLinkRepository` and `PostgresNotesCollaboratorRepository`; targeted transactional maintenance of their ancestry/title index | Manual installation/reapplication; sharing and board-index fixtures. Requires the document foundation; no runtime index bootstrap |
+| 4 | `20261207_notes_board_index_foundation.sql` | `PostgresNotesBoardLinkRepository`, `PostgresNotesCollaboratorRepository` and `PostgresNotesBoardListingRepository`; targeted transactional maintenance of their ancestry/title index | Manual installation/reapplication; sharing and board-index fixtures. Requires the document foundation; no runtime index bootstrap |
 | 5 | `20261211_notes_save_identity.sql` | `PostgresNotesDocumentRepository` reads/writes receipts used by `NotesDocumentService` replay checks and `NotesDocumentApi` save identities | Manual deployment; sharing fixture and save regression. Requires the document foundation; runtime `EnsureSchemaAsync` mirrors these additions rather than reading the file |
 | 6 | `20261212_notes_assets.sql` | `PostgresNotesAssetRepository` supports `NotesAssetService`, `NotesAssetsApi` and document-reference validation | Manual deployment; runtime `EnsureSchemaAsync` reads the embedded resource; asset PostgreSQL tests exercise that bootstrap through the repository. The SQL table is independent; API authorization still requires document/share services |
 
@@ -360,6 +392,7 @@ For actual PostgreSQL checks, supply **identical standard Npgsql strings** in `D
 | Separate fresh database | `dotnet test` filter |
 |---|---|
 | Sharing/index/link | `FullyQualifiedName~PostgresBoardIndex|FullyQualifiedName~PostgresCollaborators|FullyQualifiedName~NotesBoardLinksApiTests` |
+| Accessible board discovery | `FullyQualifiedName~PostgresBoardListing_` |
 | Save receipt migration/replay | `FullyQualifiedName~PostgresSaveIdentity_` |
 | Asset reservation/retention/restart | `FullyQualifiedName~Asset_Postgres_|FullyQualifiedName~Asset_RealPostgresAndS3Sdk_` |
 

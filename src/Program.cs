@@ -12,6 +12,7 @@ public class Program
         builder.Services.AddSingleton<INotesDocumentRepository, PostgresNotesDocumentRepository>();
         builder.Services.AddSingleton<INotesDocumentService, NotesDocumentService>();
         builder.Services.AddSingleton<INotesBoardLinkRepository, PostgresNotesBoardLinkRepository>();
+        builder.Services.AddSingleton<INotesBoardListingRepository, PostgresNotesBoardListingRepository>();
         builder.Services.AddSingleton<INotesShareGrantRepository, PostgresNotesShareGrantRepository>();
         builder.Services.AddSingleton<INotesCollaboratorRepository, PostgresNotesCollaboratorRepository>();
         builder.Services.AddSingleton<INotesAuthorizationResolver, NotesAuthorizationResolver>();
@@ -71,6 +72,7 @@ public class Program
         NotesUserSuggestionsApi.Configure(app);
         NotesShareGrantsApi.Configure(app);
         NotesBoardLinksApi.Configure(app);
+        NotesBoardsApi.Configure(app);
         NotesAssetsApi.Configure(app);
 
         app.Run();
