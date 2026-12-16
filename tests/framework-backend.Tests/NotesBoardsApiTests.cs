@@ -68,6 +68,22 @@ public sealed class NotesBoardsApiTests
     }
 
     [Fact]
+    public async Task BoardList_ReturnsReadableAncestorContextWithoutChangingItsRole()
+    {
+        await using var fixture = await CreateFixtureAsync();
+        fixture.Repository.Page = new([
+            new(9001, "work", "team", "Team", "editor",
+                [new("company", "Company", "viewer"), new("division", "Division", "editor")])
+        ], false);
+        using var response = await SendAsync(fixture.Client, "?query=Team&limit=1");
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        var board = Assert.Single((await ReadListAsync(response)).Boards);
+        Assert.Equal("editor", board.EffectiveRole);
+        Assert.Equal([new NotesAccessibleBoardAncestorDto("company", "Company", "viewer"),
+            new NotesAccessibleBoardAncestorDto("division", "Division", "editor")], board.Ancestors);
+    }
+
+    [Fact]
     public async Task BoardList_EmptyWorkspaceDoesNotCreateOrInventBoards()
     {
         await using var fixture = await CreateFixtureAsync();

@@ -61,7 +61,13 @@ public sealed partial class NotesShareGrantsApiTests
         Assert.Equal("editor", page.Boards.Single(board => board.OwnerUserId == 98101 && board.BoardId == "board-99").EffectiveRole);
         Assert.Equal(["board-49", "board-96", "board-99"], page.Boards.Where(board => board.OwnerUserId == 98101)
             .Select(board => board.BoardId).ToArray());
-        Assert.DoesNotContain("ancestry", JsonSerializer.Serialize(page.Boards), StringComparison.OrdinalIgnoreCase);
+        Assert.Equal([new NotesAccessibleBoardAncestorDto("same-id", "My home", "owner")],
+            page.Boards.Single(board => board.BoardId == "own-child").Ancestors);
+        Assert.Empty(page.Boards.Single(board => board.OwnerUserId == 98101 && board.BoardId == "board-49").Ancestors!);
+        Assert.Equal([new NotesAccessibleBoardAncestorDto("board-49", "Board 49", "viewer")],
+            page.Boards.Single(board => board.OwnerUserId == 98101 && board.BoardId == "board-99").Ancestors);
+        Assert.DoesNotContain("board-0", JsonSerializer.Serialize(page.Boards), StringComparison.Ordinal);
+        Assert.All(page.Boards.Where(board => board.BoardId == "board-49"), board => Assert.Empty(board.Ancestors!));
         Assert.DoesNotContain(page.Boards, board => board.BoardTitle is "Board 0" or "Private other workspace");
         var otherActor = await repository.ListAccessibleAsync(98422, new("", 50, null), default);
         Assert.Equal("board-97", Assert.Single(otherActor.Boards).BoardId);
@@ -83,6 +89,7 @@ public sealed partial class NotesShareGrantsApiTests
         Assert.Equal(["board-95", "board-99"], refreshed.Boards.Where(board => board.OwnerUserId == 98101)
             .Select(board => board.BoardId).ToArray());
         Assert.Equal("editor", refreshed.Boards.Single(board => board.OwnerUserId == 98101 && board.BoardId == "board-99").EffectiveRole);
+        Assert.Empty(refreshed.Boards.Single(board => board.OwnerUserId == 98101 && board.BoardId == "board-99").Ancestors!);
         Assert.Contains(refreshed.Boards, board => board.OwnerUserId == 98421 && board.BoardId == "board-49");
     }
 
@@ -122,6 +129,13 @@ public sealed partial class NotesShareGrantsApiTests
             new("100%_", 50, null), default)).Boards).BoardId);
         Assert.Equal("board-49", Assert.Single((await repository.ListAccessibleAsync(98102,
             new("roadMAP", 50, null), default)).Boards).BoardId);
+        var childSearch = Assert.Single((await repository.ListAccessibleAsync(98102, new("Board 99", 1, null), default)).Boards);
+        var childAncestors = childSearch.Ancestors;
+        Assert.NotNull(childAncestors);
+        Assert.Equal(["board-0", "board-2", "board-5", "board-11", "board-24", "board-49"],
+            childAncestors.Select(ancestor => ancestor.BoardId).ToArray());
+        Assert.Equal("Roadmap 100%_ready", childAncestors[^1].BoardTitle);
+        Assert.All(childAncestors, ancestor => Assert.Equal("viewer", ancestor.EffectiveRole));
         Assert.Empty((await repository.ListAccessibleAsync(98102, new("100%_missing", 50, null), default)).Boards);
 
         await ExecuteSharingSqlAsync(database,

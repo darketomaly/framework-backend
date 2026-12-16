@@ -131,14 +131,18 @@ The backend now exposes account-scoped notes document persistence for `notes.dar
 {
   "contractVersion": "notes-accessible-boards.v1",
   "boards": [
-    { "ownerUserId": 7, "workspaceId": "default", "boardId": "home", "boardTitle": "Home", "effectiveRole": "owner" },
-    { "ownerUserId": 42, "workspaceId": "work", "boardId": "company", "boardTitle": "Company", "effectiveRole": "viewer" }
+    { "ownerUserId": 7, "workspaceId": "default", "boardId": "home", "boardTitle": "Home", "effectiveRole": "owner", "ancestors": [] },
+    { "ownerUserId": 42, "workspaceId": "work", "boardId": "company", "boardTitle": "Company", "effectiveRole": "viewer", "ancestors": [] },
+    { "ownerUserId": 42, "workspaceId": "work", "boardId": "team", "boardTitle": "Team", "effectiveRole": "editor",
+      "ancestors": [{ "boardId": "company", "boardTitle": "Company", "effectiveRole": "viewer" }] }
   ],
   "nextCursor": null
 }
 ```
 
-The authenticated session alone selects the actor; `userId`, `ownerUserId` or `workspaceId` query hints cannot select another user's directory. Owners receive all indexed boards in their documents. Other actors receive only currently readable grant roots and descendants, with `editor` stronger than `viewer`. Overlapping grants deduplicate by `(ownerUserId, workspaceId, boardId)`, not board ID alone. Revoked grants, grants linked to non-accepted invitations and missing grant-root boards do not authorize discovery. Private siblings/ancestors and their names/IDs are never returned; there are no ancestry/path fields in this initial contract.
+The authenticated session alone selects the actor; `userId`, `ownerUserId` or `workspaceId` query hints cannot select another user's directory. Owners receive all indexed boards in their documents. Other actors receive only currently readable grant roots and descendants, with `editor` stronger than `viewer`. Overlapping grants deduplicate by `(ownerUserId, workspaceId, boardId)`, not board ID alone. Revoked grants, grants linked to non-accepted invitations and missing grant-root boards do not authorize discovery. Private siblings/ancestors and their names/IDs are never returned.
+
+Each result includes additive `ancestors` metadata ordered from its highest readable ancestor to its parent, scoped to the result's owner/workspace. Every ancestor must independently occur in the same statement's actor-authorized board set; its effective role is its own, not the child's. A child-only grant has an empty array. Ancestors remain available when outside the current title search or result page, without loading document bodies. The Notes picker uses them as deduplicated navigation context for an indented, ancestor-first hierarchy with alphabetically sorted siblings; this does not change server paging order or authorize navigation. Existing v1 clients ignore the additive field, and Notes still accepts legacy rows without it (with hierarchy available only from live document metadata). Deploy this backend before Notes for complete directory hierarchy.
 
 `query` is an optional trimmed, case-insensitive **literal title substring**, limited to 120 characters without control characters; `%` and `_` are not wildcard operators. `limit` defaults to 50 and accepts 1-100. Pages put own boards first, then order by owner ID and ordinal workspace/board ID, so renames do not invalidate the sort position. The query fetches only `limit + 1` rows and returns at most `limit`; a non-null `nextCursor` indicates another page. No total-count scan or silently truncated all-board list is used.
 
@@ -146,11 +150,11 @@ Cursors are opaque, bounded base64url continuation tokens tied to the authentica
 
 Responses use `Cache-Control: no-store`. Empty discovery is `200` with `boards: []` and `nextCursor: null`, not an invented Home or a document initialization. Invalid/repeated query parameters or malformed/cross-account/search-mismatched cursors return `400` with `invalid_query`, `invalid_limit` or `invalid_cursor`; missing/invalid/expired sessions return `401 unauthorized`. Authentication configuration and missing/unavailable storage fail explicitly with `503`, never a successful empty list or full-document fallback.
 
-The existing sharing and board-index migrations/indexes are prerequisites; no new schema, index, migration, environment variable or dependency is introduced. This is a backend foundation only: the Notes picker/safe navigation and actual-host integration remain Boards 2 and Boards 3.
+The existing sharing and board-index migrations/indexes are prerequisites; no new schema, index, migration, environment variable or dependency is introduced. This endpoint backs the Notes picker/safe navigation (Boards 2); fresh actual-built-host integration on both site routes remains Boards 3.
 
 Focused API checks: use the database-free setup below with `--filter 'FullyQualifiedName~NotesBoardsApiTests'`. Real SQL access, role/invitation lifecycle, cross-owner/workspace identity, literal search, paging, move/deletion and metadata-only query-plan checks use `--filter 'FullyQualifiedName~PostgresBoardListing_'` against a **new disposable loopback** `notes_save_test_...` database. They reuse the sharing fixture and its existing migrations; the restricted PostgreSQL role cannot select note bodies. Without the explicit database opt-in those cases skip, rather than claiming database verification.
 
-Local Boards 1 verification passes 25 API cases, all three PostgreSQL 17.12 cases and the Release build. The SQL checks demonstrate one metadata-only statement per page and use of the existing grant indexes; they do not claim a production latency benchmark. The owned disposable cluster was stopped/removed afterward. No production SQL, deployment, Notes runtime or main-site change is made by this step.
+Local hierarchy verification passes 26 API cases, all three PostgreSQL 17.12 cases and the Release compilation. SQL checks cover ordered/readable-only ancestor context, individual parent roles, search/page independence, revocation, one metadata-only statement per page and use of existing grant indexes; they do not claim a production latency benchmark. The owned disposable cluster was stopped/removed afterward. No production SQL, deployment, migration or main-site change is made by this step.
 
 ### Indexed collaborator reads and effective contract
 
