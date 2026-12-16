@@ -85,6 +85,35 @@ public static class NotesDocumentScope
         return true;
     }
 
+    public static IReadOnlyList<NotesReadableBoardAncestor> GetReadableAncestors(
+        JsonObject fullDocument,
+        string scopeRootBoardId,
+        IReadOnlyList<string> effectiveScopeRootBoardIds)
+    {
+        var path = new List<JsonObject>();
+        if (!TryGetRootBoard(fullDocument, out var rootBoard) ||
+            !TryFindBoardPath(rootBoard, scopeRootBoardId, path))
+        {
+            throw new InvalidOperationException("The projected board must exist before resolving its ancestors.");
+        }
+
+        var scopes = effectiveScopeRootBoardIds.ToHashSet(StringComparer.Ordinal);
+        var readable = false;
+        var ancestors = new List<NotesReadableBoardAncestor>();
+        foreach (var board in path.Take(path.Count - 1))
+        {
+            if (!TryReadBoardId(board, out var boardId))
+                throw new InvalidOperationException("A projected board ancestor has no identity.");
+            readable |= scopes.Contains(boardId);
+            if (!readable) continue;
+            var title = board["title"] is JsonValue titleNode && titleNode.TryGetValue<string>(out var value)
+                ? value.Trim()
+                : string.Empty;
+            ancestors.Add(new(boardId, string.IsNullOrEmpty(title) ? boardId : title));
+        }
+        return ancestors;
+    }
+
     public static bool TryMergeScopedDocument(
         JsonObject fullDocument,
         string scopeRootBoardId,

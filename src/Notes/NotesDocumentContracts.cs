@@ -54,3 +54,5 @@ public sealed class SaveNotesDocumentRequest
     public string? ScopeRootBoardId { get; init; }
     public JsonElement Document { get; init; }
 }
+
+public sealed record NotesReadableBoardAncestor(string BoardId, string BoardTitle);

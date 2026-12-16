@@ -209,7 +209,9 @@ public static class NotesDocumentApi
                 scope = new
                 {
                     boardId = effectiveBoardId,
-                    ancestryBoardIds
+                    ancestryBoardIds,
+                    readableAncestors = NotesDocumentScope.GetReadableAncestors(
+                        currentDocumentNode, effectiveBoardId, accessDecision.EffectiveBoardScopeIds)
                 },
                 access = NotesEffectiveAccessMapper.ToAccessDto(
                     workspaceId,
@@ -687,7 +689,9 @@ public static class NotesDocumentApi
             scope = new
             {
                 boardId = scopeRootBoardId,
-                ancestryBoardIds
+                ancestryBoardIds,
+                readableAncestors = NotesDocumentScope.GetReadableAncestors(
+                    savedDocumentNode, scopeRootBoardId, accessDecision.EffectiveBoardScopeIds)
             },
             access = NotesEffectiveAccessMapper.ToAccessDto(
                 workspaceId,
@@ -767,7 +771,9 @@ public static class NotesDocumentApi
                     scope = new
                     {
                         boardId = scopeRootBoardId,
-                        ancestryBoardIds
+                        ancestryBoardIds,
+                        readableAncestors = NotesDocumentScope.GetReadableAncestors(
+                            currentDocumentNode, scopeRootBoardId, accessDecision.EffectiveBoardScopeIds)
                     },
                     access = NotesEffectiveAccessMapper.ToAccessDto(
                         workspaceId,

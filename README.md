@@ -67,6 +67,7 @@ The backend now exposes account-scoped notes document persistence for `notes.dar
     - `ownerUserId` (optional): target owner account to read from; defaults to authenticated user.
     - `boardId` (optional): requested board scope root id.
   - Scoped reads enforce authorization and return only the requested subtree (plus scope/access metadata).
+  - Scoped read/save/conflict envelopes also include `scope.readableAncestors: [{ boardId, boardTitle }]`, ordered from the highest readable ancestor to the requested board's parent. Only ancestors covered by the actor's current effective grants appear; a child-only grant returns an empty list. This is navigation metadata, not ancestor bodies or additional edit permission. Deploy this backend before the Notes breadcrumb update; older clients ignore the additive field. No document schema or database migration is needed.
 - `PUT /v1/notes/document`
   - Requires authenticated session cookie.
   - JSON body:
