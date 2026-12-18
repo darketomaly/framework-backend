@@ -434,7 +434,8 @@ public sealed partial class NotesShareGrantsApiTests
         INotesCollaboratorRepository? collaboratorRepository = null,
         NotesAssetOptions? assetOptions = null,
         INotesAssetRepository? assetRepository = null,
-        INotesAssetObjectStore? assetStore = null)
+        INotesAssetObjectStore? assetStore = null,
+        INotesShareEmailNotifier? emailNotifier = null)
     {
         var builder = WebApplication.CreateBuilder();
         builder.WebHost.UseTestServer();
@@ -462,6 +463,7 @@ public sealed partial class NotesShareGrantsApiTests
             collaboratorRepository ?? new InMemoryNotesCollaboratorRepository(documents, grants));
         builder.Services.AddSingleton<INotesAuthorizationResolver, NotesAuthorizationResolver>();
         builder.Services.AddSingleton<INotesPublicUserLookupClient>(lookup);
+        builder.Services.AddSingleton<INotesShareEmailNotifier>(emailNotifier ?? new TestShareEmailNotifier());
         if (assetOptions is not null)
         {
             assetOptions.ValidateLimits();
@@ -631,6 +633,7 @@ public sealed partial class NotesShareGrantsApiTests
         private readonly object _lock = new();
         private readonly List<NotesShareGrantRecord> _grantRecords = [];
         private long _nextGrantId = 1;
+        public bool RejectUpserts { get; init; }
 
         public Task<IReadOnlyList<NotesShareGrantContext>> ListForPrincipalAsync(
             long ownerUserId,
@@ -660,11 +663,12 @@ public sealed partial class NotesShareGrantsApiTests
             }
         }
 
-        public Task<NotesShareGrantRecord> UpsertActiveGrantAsync(
+        public Task<NotesShareGrantUpsertResult> UpsertActiveGrantAsync(
             UpsertNotesShareGrantRequest request,
             CancellationToken cancellationToken)
         {
             cancellationToken.ThrowIfCancellationRequested();
+            if (RejectUpserts) throw new NotesRepositoryUnavailableException("Test grant storage unavailable.");
             lock (_lock)
             {
                 var existingIndex = _grantRecords.FindIndex(grant =>
@@ -690,7 +694,7 @@ public sealed partial class NotesShareGrantsApiTests
                         RevokedByUserId = null
                     };
                     _grantRecords[existingIndex] = updated;
-                    return Task.FromResult(updated);
+                    return Task.FromResult(new NotesShareGrantUpsertResult(updated, false));
                 }
 
                 var created = new NotesShareGrantRecord(
@@ -709,7 +713,7 @@ public sealed partial class NotesShareGrantsApiTests
                     RevokedAt: null,
                     RevokedByUserId: null);
                 _grantRecords.Add(created);
-                return Task.FromResult(created);
+                return Task.FromResult(new NotesShareGrantUpsertResult(created, true));
             }
         }
 

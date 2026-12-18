@@ -104,7 +104,7 @@ The backend now exposes account-scoped notes document persistence for `notes.dar
   - Requires authenticated session cookie.
   - Directly grants access to a GitHub login (no pending acceptance step).
   - Request shape: `{ workspaceId, scopeRootBoardId, role, inviteeLogin }`.
-  - Response shape: `{ grant }` where `grant` includes scope/role/principal profile fields and timestamps.
+  - Response shape: `{ grant, notification: { status, reason? } }` where `grant` includes scope/role/principal profile fields and timestamps. Notification status is independent of access; see below.
 - `GET /v1/notes/share/grants?workspaceId=<id>&boardId=<id>&ownerUserId=<id?>`
   - Requires authenticated session cookie.
   - By default, lists active **direct** grants for a readable board scope; the existing response is unchanged.
@@ -122,6 +122,41 @@ The backend now exposes account-scoped notes document persistence for `notes.dar
   - Requires authenticated session cookie.
   - Revokes an active grant by id (owner-managed only).
   - Response shape: `{ grant }` (revoked grant snapshot).
+
+### Collaborator notification email
+
+After a **new direct grant commits**, the backend attempts one SMTP2GO notification. Access is active immediately; there is no acceptance step. Repeating an active grant or changing its role does not resend. Revoke/re-add creates a new grant and may notify again. Insert detection uses the existing grant sequence/unique constraint atomically, including concurrent requests, without another migration.
+
+Configure these on **framework-backend only** and restart/redeploy:
+
+| Setting | Purpose |
+|---|---|
+| `SMTP2GO_API_KEY` | Existing SMTP2GO API key, shared with the contact integration. |
+| `CONTACT_EMAIL_FROM` | Existing contact-form sender, reused for collaborator notifications with the same SMTP2GO-verified address/domain. |
+| `NOTES_SHARE_EMAIL_BOARD_URL` | Optional HTTPS page URL, default `https://darketomaly.com/tools/notes`. Must have no credentials, query or fragment. |
+| `GITHUB_API_TOKEN` | Existing GitHub token; needed only for the public-email fallback, not stored verified contacts. |
+
+The contact form and collaborator notifications both run in this backend, so the existing sender and API key need no cross-repository handoff or new mail variables. `CONTACT_EMAIL_TO` remains the contact form's destination; collaborator emails go to the resolved collaborator address instead.
+
+Recipient resolution first reads the signed, verified sign-in contact from `auth_user_contacts` by stable GitHub user ID. If absent or undeliverable, an authenticated `GET https://api.github.com/user/{numeric-id}` reads only that user's public profile email; the returned ID and user type must match. Private email is not obtainable this way. Null addresses and GitHub `noreply.github.com` / `users.noreply.github.com` addresses are not used. Lookup/storage failures are explicit, not treated as a successful missing-email lookup, and public fallback addresses are not persisted.
+
+Email contains the inviter's GitHub login, stored board title, granted role and **Open board** link; no note bodies or acceptance action. HTML is escaped. Links append only encoded `board` and `title`, never owner/workspace hints. Addresses, provider bodies and API keys are absent from sharing responses and notification logs. Autocomplete and collaborator rosters gain no address fields.
+
+`POST /v1/notes/share/grants` still returns HTTP 200 with the saved grant when email cannot be sent:
+
+| `notification.status` | Optional `reason` / meaning |
+|---|---|
+| `accepted` | SMTP2GO acknowledged one recipient with no failures; **not proof of inbox delivery**. |
+| `unavailable` | `no_email`, `github_not_configured` or `recipient_lookup_failed`. |
+| `failed` | `not_configured` or explicit `provider_rejected`. |
+| `unknown` | `delivery_unconfirmed`: timeout, network failure or invalid/ambiguous acknowledgement. |
+| `not_requested` | `already_shared` or `request_cancelled` before sending. |
+
+Recipient lookup has a five-second deadline across storage/HTTP/body; sending has a ten-second header/body deadline. Both honor request cancellation and disable HTTP redirects. Neither lookup nor send automatically retries. There is no durable queue, resend endpoint, delivery webhook, new notification table or exactly-once guarantee: process failure/cancellation after grant commit can lose email, and an ambiguous send is not replayed. A repeated add does not retry the email. Delivery failures never roll back access.
+
+Deploy this backend before the corresponding Notes feedback update. Current Notes ignores the additive notification metadata; truthful per-recipient UI and a request budget covering these extra deadlines belong to the next frontend step. Prompt 1's contact migration/site integration is the prerequisite; this step needs no new SQL, main-site changes, session-version bump or Notes environment variable. No real email or deployment is performed by tests.
+
+Focused checks use the safe database-free setup below with `FullyQualifiedName~NotesShareEmail|FullyQualifiedName~NotesSharingContractsTests|FullyQualifiedName~NotesShareGrantsApiTests|FullyQualifiedName~ContactEmail`. The optional `PostgresShareEmail_ConcurrentAddsNotifyOnlyOnceAndOnlyAfterCommit` case uses a **new disposable loopback** database and the existing sharing migrations: eight racing adds yield one notification after a separate connection can see the grant, role updates do not resend, and revoke/re-add can notify. All HTTP delivery/lookup tests are mocked.
 
 ### Accessible board discovery (Boards 1)
 
@@ -331,7 +366,7 @@ Optional:
 
 - `SESSION_COOKIE_NAME` (defaults to `darketomaly_session`)
 - `AUTH_SESSION_VERSION` (integer from 1 to 2147483647, defaults to `1`; must match `framework-site`)
-- `GITHUB_API_TOKEN` (optional GitHub token used by `/v1/notes/share/user-suggestions` to raise lookup rate limits)
+- `GITHUB_API_TOKEN` (optional GitHub token used by `/v1/notes/share/user-suggestions` to raise lookup rate limits; required for public-profile notification email fallback)
 
 ### Verified sign-in notification contacts
 
@@ -371,7 +406,7 @@ The SQL in `src\Database\Migrations` remains the ordered installation/upgrade co
 
 The execution consumers named above are existing tests, not a migration runner:
 
-- **Sharing fixture:** `NotesShareGrantsApiTests.SeedSharingDatabaseAsync` in `tests\framework-backend.Tests\NotesCollaboratorPostgresTests.cs` reads and executes files 1–5. Its callers are `PostgresCollaborators_QueryPlansAndAccess` in the same file and `PostgresCollaborators_EffectiveContractPrivacyAndGrantLifecycle` in `NotesEffectiveCollaboratorPostgresTests.cs`.
+- **Sharing fixture:** `NotesShareGrantsApiTests.SeedSharingDatabaseAsync` in `tests\framework-backend.Tests\NotesCollaboratorPostgresTests.cs` reads and executes files 1–5. Its callers include `PostgresCollaborators_QueryPlansAndAccess` in the same file, `PostgresCollaborators_EffectiveContractPrivacyAndGrantLifecycle` in `NotesEffectiveCollaboratorPostgresTests.cs` and `PostgresShareEmail_ConcurrentAddsNotifyOnlyOnceAndOnlyAfterCommit` in `NotesShareEmailPostgresTests.cs`.
 - **Board-index fixture:** the five `PostgresBoardIndex_...` cases in `NotesBoardIndexPostgresTests.cs` reuse that sharing setup; the reapplication case also executes the updated index SQL twice against existing documents and missing/stale metadata.
 - **Save regression:** `NotesDocumentApiTests.PostgresSaveIdentity_MigratesLegacyDataAndDeduplicatesRacingRequests` in `tests\framework-backend.Tests\NotesDocumentSaveRecoveryTests.cs` reads and executes the document foundation, save-identity forward migration and save-identity rollback.
 - **Asset PostgreSQL tests:** `NotesShareGrantsApiTests.Asset_Postgres_AtomicallyReservesQuotaAndRetainsExpiredAndRollbackData` and `Asset_RealPostgresAndS3Sdk_RestartPreservesFinalizedAuthorizedBytes` in `tests\framework-backend.Tests\NotesAssetsPostgresTests.cs` initialize assets through `PostgresNotesAssetRepository`; the first also reads and executes the asset rollback.
@@ -411,7 +446,7 @@ For actual PostgreSQL checks, supply **identical standard Npgsql strings** in `D
 
 | Separate fresh database | `dotnet test` filter |
 |---|---|
-| Sharing/index/link | `FullyQualifiedName~PostgresBoardIndex|FullyQualifiedName~PostgresCollaborators|FullyQualifiedName~NotesBoardLinksApiTests` |
+| Sharing/index/link/notification | `FullyQualifiedName~PostgresBoardIndex|FullyQualifiedName~PostgresCollaborators|FullyQualifiedName~PostgresShareEmail|FullyQualifiedName~NotesBoardLinksApiTests` |
 | Accessible board discovery | `FullyQualifiedName~PostgresBoardListing_` |
 | Save receipt migration/replay | `FullyQualifiedName~PostgresSaveIdentity_` |
 | Asset reservation/retention/restart | `FullyQualifiedName~Asset_Postgres_|FullyQualifiedName~Asset_RealPostgresAndS3Sdk_` |

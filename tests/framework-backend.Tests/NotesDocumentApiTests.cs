@@ -968,7 +968,7 @@ public sealed partial class NotesDocumentApiTests
             }
         }
 
-        public Task<NotesShareGrantRecord> UpsertActiveGrantAsync(
+        public Task<NotesShareGrantUpsertResult> UpsertActiveGrantAsync(
             UpsertNotesShareGrantRequest request,
             CancellationToken cancellationToken)
         {
@@ -998,7 +998,7 @@ public sealed partial class NotesDocumentApiTests
                         RevokedByUserId = null
                     };
                     _grantRecords[existingIndex] = updated;
-                    return Task.FromResult(updated);
+                    return Task.FromResult(new NotesShareGrantUpsertResult(updated, false));
                 }
 
                 var created = new NotesShareGrantRecord(
@@ -1017,7 +1017,7 @@ public sealed partial class NotesDocumentApiTests
                     RevokedAt: null,
                     RevokedByUserId: null);
                 _grantRecords.Add(created);
-                return Task.FromResult(created);
+                return Task.FromResult(new NotesShareGrantUpsertResult(created, true));
             }
         }
 

@@ -476,8 +476,8 @@ public sealed partial class NotesShareGrantsApiTests
                 ownerUserId = scoped ? (long?)8101 : null, scopeRootBoardId = scoped ? "company" : null }));
     }
 
-    private static Task<NotesShareGrantRecord> AssetGrantAsync(InMemoryNotesShareGrantRepository grants, string role) =>
-        grants.UpsertActiveGrantAsync(new(8101, "default", "company", 8102, "collaborator", null, role, 8101, null), default);
+    private static async Task<NotesShareGrantRecord> AssetGrantAsync(InMemoryNotesShareGrantRepository grants, string role) =>
+        (await grants.UpsertActiveGrantAsync(new(8101, "default", "company", 8102, "collaborator", null, role, 8101, null), default)).Grant;
 
     private static string AssetDocument(Guid? assetId, string root = "home", string imageBoard = "company")
     {

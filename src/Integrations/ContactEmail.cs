@@ -101,19 +101,6 @@ public static class ContactEmail
         email.Length <= 320 &&
         new EmailAddressAttribute().IsValid(email);
 
-    private sealed record Smtp2GoEmail(
-        [property: JsonPropertyName("sender")] string Sender,
-        [property: JsonPropertyName("to")] string[] To,
-        [property: JsonPropertyName("subject")] string Subject,
-        [property: JsonPropertyName("html_body")] string HtmlBody,
-        [property: JsonPropertyName("text_body")] string TextBody,
-        [property: JsonPropertyName("custom_headers")] Smtp2GoHeader[] CustomHeaders,
-        [property: JsonPropertyName("fastaccept")] bool FastAccept);
-
-    private sealed record Smtp2GoHeader(
-        [property: JsonPropertyName("header")] string Header,
-        [property: JsonPropertyName("value")] string Value);
-
     private sealed record Smtp2GoResponse(
         [property: JsonPropertyName("data")] Smtp2GoResponseData? Data);
 

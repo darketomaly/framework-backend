@@ -261,7 +261,13 @@ public sealed record NotesSharingErrorResponseDto(
     [property: JsonPropertyName("message")] string Message);
 
 public sealed record CreateNotesShareGrantResponseDto(
-    [property: JsonPropertyName("grant")] NotesShareGrantDto Grant);
+    [property: JsonPropertyName("grant")] NotesShareGrantDto Grant,
+    [property: JsonPropertyName("notification"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    NotesShareGrantNotificationDto? Notification = null);
+
+public sealed record NotesShareGrantNotificationDto(
+    [property: JsonPropertyName("status")] string Status,
+    [property: JsonPropertyName("reason"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? Reason = null);
 
 public sealed record RevokeNotesShareGrantResponseDto(
     [property: JsonPropertyName("grant")] NotesShareGrantDto Grant);

@@ -10,7 +10,7 @@ public interface INotesShareGrantRepository
         long principalUserId,
         CancellationToken cancellationToken);
 
-    Task<NotesShareGrantRecord> UpsertActiveGrantAsync(
+    Task<NotesShareGrantUpsertResult> UpsertActiveGrantAsync(
         UpsertNotesShareGrantRequest request,
         CancellationToken cancellationToken);
 
@@ -38,6 +38,8 @@ public sealed record UpsertNotesShareGrantRequest(
     string Role,
     long GrantedByUserId,
     long? SourceInvitationId = null);
+
+public sealed record NotesShareGrantUpsertResult(NotesShareGrantRecord Grant, bool Created);
 
 public sealed record NotesShareGrantRecord(
     long GrantId,
@@ -116,7 +118,7 @@ public sealed class PostgresNotesShareGrantRepository : INotesShareGrantReposito
         }
     }
 
-    public async Task<NotesShareGrantRecord> UpsertActiveGrantAsync(
+    public async Task<NotesShareGrantUpsertResult> UpsertActiveGrantAsync(
         UpsertNotesShareGrantRequest request,
         CancellationToken cancellationToken)
     {
@@ -124,9 +126,14 @@ public sealed class PostgresNotesShareGrantRepository : INotesShareGrantReposito
 
         try
         {
+            // Compare against the normal sequence allocation, not timestamps or PostgreSQL tuple internals.
             await using var command = new NpgsqlCommand(
                 """
+                WITH candidate AS MATERIALIZED (
+                    SELECT nextval(pg_get_serial_sequence('notes_share_grants', 'id')) AS id
+                )
                 INSERT INTO notes_share_grants (
+                    id,
                     owner_user_id,
                     workspace_id,
                     scope_root_board_id,
@@ -140,7 +147,8 @@ public sealed class PostgresNotesShareGrantRepository : INotesShareGrantReposito
                     revoked_at,
                     revoked_by_user_id
                 )
-                VALUES (
+                SELECT
+                    candidate.id,
                     @ownerUserId,
                     @workspaceId,
                     @scopeRootBoardId,
@@ -153,7 +161,8 @@ public sealed class PostgresNotesShareGrantRepository : INotesShareGrantReposito
                     NOW(),
                     NULL,
                     NULL
-                )
+                FROM candidate
+                WHERE TRUE
                 ON CONFLICT (
                     owner_user_id,
                     workspace_id,
@@ -184,7 +193,8 @@ public sealed class PostgresNotesShareGrantRepository : INotesShareGrantReposito
                     created_at,
                     updated_at,
                     revoked_at,
-                    revoked_by_user_id
+                    revoked_by_user_id,
+                    id = (SELECT id FROM candidate) AS was_created
                 """,
                 database);
 
@@ -209,7 +219,7 @@ public sealed class PostgresNotesShareGrantRepository : INotesShareGrantReposito
                     "Failed to upsert notes sharing grant in PostgreSQL.");
             }
 
-            return ReadShareGrant(reader);
+            return new NotesShareGrantUpsertResult(ReadShareGrant(reader), reader.GetBoolean(14));
         }
         catch (NpgsqlException exception)
         {

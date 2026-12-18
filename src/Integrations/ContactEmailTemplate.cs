@@ -5,8 +5,8 @@ namespace framework_backend;
 
 public static class ContactEmailTemplate
 {
-    private static readonly string Template = LoadTemplate("ContactEmail");
-    private static readonly string LogoTemplate = LoadTemplate("ContactEmailLogo");
+    private static readonly string Template = EmailTemplateResources.Load("ContactEmail");
+    private static readonly string LogoTemplate = EmailTemplateResources.Load("ContactEmailLogo");
 
     public static string Render(string name, string email, string messageText, string? logoUrl = null)
     {
@@ -21,14 +21,5 @@ public static class ContactEmailTemplate
         };
 
         return Regex.Replace(Template, @"\{\{(\w+)\}\}", match => values[match.Groups[1].Value]);
-    }
-
-    private static string LoadTemplate(string name)
-    {
-        using var stream = typeof(ContactEmailTemplate).Assembly
-            .GetManifestResourceStream($"framework_backend.EmailTemplates.{name}.html")
-            ?? throw new InvalidOperationException($"Embedded contact email template '{name}' was not found.");
-        using var reader = new StreamReader(stream);
-        return reader.ReadToEnd();
     }
 }

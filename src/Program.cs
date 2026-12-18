@@ -8,8 +8,16 @@ public class Program
     {
         var builder = WebApplication.CreateBuilder(args);
         builder.Services.AddHttpClient();
+        builder.Services.AddHttpClient(nameof(Smtp2GoEmailClient))
+            .ConfigurePrimaryHttpMessageHandler(() => new HttpClientHandler { AllowAutoRedirect = false });
+        builder.Services.AddHttpClient(nameof(NotesShareEmailRecipients))
+            .ConfigurePrimaryHttpMessageHandler(() => new HttpClientHandler { AllowAutoRedirect = false });
         builder.Services.AddSingleton<ISessionCookieAuthenticator>(_ => SessionCookieAuthenticator.CreateFromEnvironment());
         builder.Services.AddSingleton<IAuthUserContactRepository, PostgresAuthUserContactRepository>();
+        builder.Services.AddSingleton(NotesShareEmailOptions.Read(builder.Configuration));
+        builder.Services.AddSingleton<NotesShareEmailRecipients>();
+        builder.Services.AddSingleton<Smtp2GoEmailClient>();
+        builder.Services.AddSingleton<INotesShareEmailNotifier, NotesShareEmailNotifier>();
         builder.Services.AddSingleton<INotesDocumentRepository, PostgresNotesDocumentRepository>();
         builder.Services.AddSingleton<INotesDocumentService, NotesDocumentService>();
         builder.Services.AddSingleton<INotesBoardLinkRepository, PostgresNotesBoardLinkRepository>();

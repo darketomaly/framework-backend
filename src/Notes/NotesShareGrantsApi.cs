@@ -1,4 +1,5 @@
 using System.Text.Json;
+using System.Text.Json.Nodes;
 
 namespace framework_backend;
 
@@ -124,6 +125,7 @@ public static class NotesShareGrantsApi
         INotesDocumentService notesDocumentService,
         INotesShareGrantRepository shareGrantRepository,
         INotesPublicUserLookupClient userLookupClient,
+        INotesShareEmailNotifier emailNotifier,
         CancellationToken cancellationToken)
     {
         var authResult = sessionAuthenticator.Authenticate(context.Request);
@@ -232,7 +234,7 @@ public static class NotesShareGrantsApi
                     statusCode: StatusCodes.Status409Conflict);
             }
 
-            if (!TryEnsureBoardScopeExists(current.DocumentJson, scopeRootBoardId, out var boardScopeError))
+            if (!TryEnsureBoardScopeExists(current.DocumentJson, scopeRootBoardId, out var boardTitle, out var boardScopeError))
             {
                 return Results.BadRequest(new
                 {
@@ -265,7 +267,7 @@ public static class NotesShareGrantsApi
                 });
             }
 
-            var savedGrant = await shareGrantRepository.UpsertActiveGrantAsync(
+            var upsert = await shareGrantRepository.UpsertActiveGrantAsync(
                 new UpsertNotesShareGrantRequest(
                     OwnerUserId: actorUserId,
                     WorkspaceId: workspaceId,
@@ -277,8 +279,11 @@ public static class NotesShareGrantsApi
                     GrantedByUserId: actorUserId),
                 cancellationToken);
 
+            var notification = upsert.Created
+                ? await emailNotifier.NotifyAsync(upsert.Grant, boardTitle, authResult.User.Login, cancellationToken)
+                : new NotesShareGrantNotificationDto("not_requested", "already_shared");
             return Results.Ok(new CreateNotesShareGrantResponseDto(
-                Grant: ToShareGrantDto(savedGrant)));
+                Grant: ToShareGrantDto(upsert.Grant), Notification: notification));
         }
         catch (NotesRepositoryUnavailableException exception)
         {
@@ -384,8 +389,10 @@ public static class NotesShareGrantsApi
     private static bool TryEnsureBoardScopeExists(
         string documentJson,
         string scopeRootBoardId,
+        out string boardTitle,
         out string errorMessage)
     {
+        boardTitle = scopeRootBoardId;
         errorMessage = string.Empty;
         if (!NotesDocumentScope.TryParseDocumentNode(documentJson, out var documentNode) ||
             documentNode is null)
@@ -397,13 +404,16 @@ public static class NotesShareGrantsApi
         if (!NotesDocumentScope.TryProjectScopedDocument(
                 documentNode,
                 scopeRootBoardId,
-                out _,
+                out var scopedDocument,
                 out _))
         {
             errorMessage = "scopeRootBoardId must reference an existing board in the current document.";
             return false;
         }
 
+        if (scopedDocument?["rootBoard"]?["title"] is JsonValue titleValue &&
+            titleValue.TryGetValue<string>(out var title) && !string.IsNullOrWhiteSpace(title))
+            boardTitle = title.Trim();
         return true;
     }
 

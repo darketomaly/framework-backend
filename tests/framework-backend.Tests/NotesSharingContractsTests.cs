@@ -152,6 +152,7 @@ public sealed class NotesSharingContractsTests
                 RevokedAt: null));
 
         using var parsedJson = JsonDocument.Parse(JsonSerializer.Serialize(payload));
+        Assert.False(parsedJson.RootElement.TryGetProperty("notification", out _));
         var grant = parsedJson.RootElement.GetProperty("grant");
         Assert.Equal("7", grant.GetProperty("grantId").GetString());
         Assert.Equal("workspace-1", grant.GetProperty("workspaceId").GetString());
