@@ -9,6 +9,7 @@ public class Program
         var builder = WebApplication.CreateBuilder(args);
         builder.Services.AddHttpClient();
         builder.Services.AddSingleton<ISessionCookieAuthenticator>(_ => SessionCookieAuthenticator.CreateFromEnvironment());
+        builder.Services.AddSingleton<IAuthUserContactRepository, PostgresAuthUserContactRepository>();
         builder.Services.AddSingleton<INotesDocumentRepository, PostgresNotesDocumentRepository>();
         builder.Services.AddSingleton<INotesDocumentService, NotesDocumentService>();
         builder.Services.AddSingleton<INotesBoardLinkRepository, PostgresNotesBoardLinkRepository>();
@@ -67,6 +68,7 @@ public class Program
         ContactEmail.Configure(app);
         WordGenerator.Configure(app);
         SessionAuthApi.Configure(app);
+        AuthUserContactApi.Configure(app);
         NotesDocumentApi.Configure(app);
         NotesRealtimeSessionApi.Configure(app);
         NotesUserSuggestionsApi.Configure(app);

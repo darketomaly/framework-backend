@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
@@ -17,7 +18,10 @@ public sealed record AuthenticatedSessionUser(
     string Login,
     string? Name,
     string? Email,
-    string? AvatarUrl);
+    string? AvatarUrl,
+    VerifiedNotificationContact? NotificationContact = null);
+
+public sealed record VerifiedNotificationContact(string? Email, DateTimeOffset CheckedAt);
 
 public sealed record SessionAuthenticationResult(
     SessionAuthenticationStatus Status,
@@ -42,7 +46,7 @@ public interface ISessionCookieAuthenticator
     SessionAuthenticationResult Authenticate(HttpRequest request);
 }
 
-public sealed record SessionCookieAuthOptions(string CookieName, string SessionSecret);
+public sealed record SessionCookieAuthOptions(string CookieName, string SessionSecret, int SessionVersion = 1);
 
 public static class SessionCookieAuthOptionsResolver
 {
@@ -70,7 +74,18 @@ public static class SessionCookieAuthOptionsResolver
         }
 
         errorMessage = null;
-        return new SessionCookieAuthOptions(cookieName, sessionSecret);
+        var versionValue = Environment.GetEnvironmentVariable("AUTH_SESSION_VERSION")?.Trim();
+        var sessionVersion = 1;
+        if (!string.IsNullOrEmpty(versionValue) &&
+            (!int.TryParse(versionValue, NumberStyles.None, CultureInfo.InvariantCulture, out sessionVersion) ||
+             sessionVersion < 1 ||
+             versionValue[0] == '0'))
+        {
+            errorMessage = "AUTH_SESSION_VERSION must be an integer between 1 and 2147483647.";
+            return null;
+        }
+
+        return new SessionCookieAuthOptions(cookieName, sessionSecret, sessionVersion);
     }
 }
 
@@ -105,7 +120,7 @@ public sealed class SessionCookieAuthenticator : ISessionCookieAuthenticator
             return SessionAuthenticationResult.MissingSession();
         }
 
-        if (!TryReadSessionToken(token, _options.SessionSecret, out var user))
+        if (!TryReadSessionToken(token, _options, out var user))
         {
             return SessionAuthenticationResult.InvalidSession();
         }
@@ -115,7 +130,7 @@ public sealed class SessionCookieAuthenticator : ISessionCookieAuthenticator
 
     private static bool TryReadSessionToken(
         string token,
-        string sessionSecret,
+        SessionCookieAuthOptions options,
         out AuthenticatedSessionUser user)
     {
         user = default!;
@@ -127,7 +142,7 @@ public sealed class SessionCookieAuthenticator : ISessionCookieAuthenticator
 
         var encodedPayload = tokenParts[0];
         var providedSignature = tokenParts[1];
-        var expectedSignature = SignPayload(encodedPayload, sessionSecret);
+        var expectedSignature = SignPayload(encodedPayload, options.SessionSecret);
         if (!FixedTimeEquals(providedSignature, expectedSignature))
         {
             return false;
@@ -142,6 +157,23 @@ public sealed class SessionCookieAuthenticator : ISessionCookieAuthenticator
         {
             using var payloadDoc = JsonDocument.Parse(payloadJson);
             var root = payloadDoc.RootElement;
+            if (root.ValueKind != JsonValueKind.Object)
+            {
+                return false;
+            }
+
+            var tokenVersion = 1;
+            if (root.TryGetProperty("version", out var versionElement) &&
+                (versionElement.ValueKind != JsonValueKind.Number || !versionElement.TryGetInt32(out tokenVersion)))
+            {
+                return false;
+            }
+
+            if (tokenVersion != options.SessionVersion)
+            {
+                return false;
+            }
+
             if (!root.TryGetProperty("exp", out var expElement) ||
                 !expElement.TryGetInt64(out var expUnix))
             {
@@ -182,7 +214,27 @@ public sealed class SessionCookieAuthenticator : ISessionCookieAuthenticator
             var email = TryReadNullableStringProperty(userElement, "email");
             var avatarUrl = TryReadNullableStringProperty(userElement, "avatarUrl");
 
-            user = new AuthenticatedSessionUser(userId, login, name, email, avatarUrl);
+            VerifiedNotificationContact? notificationContact = null;
+            if (root.TryGetProperty("notificationContact", out var contactElement))
+            {
+                if (contactElement.ValueKind != JsonValueKind.Object ||
+                    !contactElement.TryGetProperty("email", out var contactEmail) ||
+                    contactEmail.ValueKind is not (JsonValueKind.String or JsonValueKind.Null) ||
+                    !contactElement.TryGetProperty("checkedAt", out var checkedAtElement) ||
+                    checkedAtElement.ValueKind != JsonValueKind.Number ||
+                    !checkedAtElement.TryGetInt64(out var checkedAt) ||
+                    checkedAt <= 0 ||
+                    checkedAt > DateTimeOffset.UtcNow.AddMinutes(1).ToUnixTimeMilliseconds())
+                {
+                    return false;
+                }
+
+                notificationContact = new VerifiedNotificationContact(
+                    contactEmail.ValueKind == JsonValueKind.String ? contactEmail.GetString() : null,
+                    DateTimeOffset.FromUnixTimeMilliseconds(checkedAt));
+            }
+
+            user = new AuthenticatedSessionUser(userId, login, name, email, avatarUrl, notificationContact);
             return true;
         }
         catch (JsonException)

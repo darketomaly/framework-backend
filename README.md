@@ -330,7 +330,22 @@ The backend verifies the shared `darketomaly_session` cookie locally (no per-req
 Optional:
 
 - `SESSION_COOKIE_NAME` (defaults to `darketomaly_session`)
+- `AUTH_SESSION_VERSION` (integer from 1 to 2147483647, defaults to `1`; must match `framework-site`)
 - `GITHUB_API_TOKEN` (optional GitHub token used by `/v1/notes/share/user-suggestions` to raise lookup rate limits)
+
+### Verified sign-in notification contacts
+
+Apply the additive `src\Database\Migrations\20261218_auth_user_contacts.sql` through the authorized migration process before deploying the site callback integration. It creates only `auth_user_contacts`, keyed by durable GitHub user ID; reapplication preserves existing rows. It does not modify Notes documents, grants, invitation states or schema versions, and sends no email.
+
+`src\Auth\AuthUserContactApi.cs` exposes server-to-server `POST /v1/auth/contact`. The endpoint accepts the shared signed session cookie and no request-body fields. Only a separate signed `notificationContact` observation from the updated GitHub OAuth callback can be stored: a legacy session's `user.email` is not verification proof. Identity and email cannot be supplied by an arbitrary browser JSON body. There is no browser CORS grant, contact-read API, new address field in sharing responses, or OAuth-token storage; success is an empty 204.
+
+The site checks GitHub `/user/emails` on sign-in and selects a primary verified email, then another verified address. A successful check with no verified address stores a null email; failed/denied/malformed checks do not synchronize or clear existing data. The PostgreSQL repository applies only newer signed observation timestamps, protecting refreshed addresses from delayed/replayed older sign-ins. Contacts remain available when users are logged out. Normal session probes are read-only and do not write contacts. Contact-storage failures return explicit 503 feedback to the site, which logs without email/token values and completes sign-in.
+
+`AUTH_SESSION_VERSION` is validated at service startup and embedded in newly issued site session/OAuth-state tokens. An absent token version means 1; only the exact configured version authenticates. Initially deploy both services with version 1 for legacy compatibility. To globally require fresh sign-in, raise the number on **both** services (first bump: `2`) and restart/redeploy them together; later use 3, 4, etc. No auth-secret rotation or Notes frontend setting is needed. Old cookies are rejected on the next authenticated request/session refresh; the existing login-required flow handles this without new redirect/iframe behavior. Old-version OAuth state must restart.
+
+Warn users to save/download pending Notes work before intentional invalidation; unacknowledged page-only edits still lack crash recovery. Do not lower/reuse a version or roll back to an unversioned verifier, which can revive old sessions. Mismatched site/backend versions reject each other's sessions. This is global revocation, not a per-device session store. No production version, database or session is changed by this implementation.
+
+Run the `SessionCookieAuthenticatorTests` and `AuthUserContactApiTests` selectors for isolated auth/API coverage. `AuthUserContactPostgresTests` additionally requires `DATABASE_URL` and `NOTES_TEST_DATABASE_URL` to name the same **new disposable `127.0.0.1` `notes_save_test_...` database**; it checks migration reapplication, durable identity isolation, refresh/clear, concurrent updates and stale-session protection. Never point tests at a deployed or pre-existing database. The site has its own mocked `npm run test:auth` callback tests.
 
 ### CORS for notes API
 
