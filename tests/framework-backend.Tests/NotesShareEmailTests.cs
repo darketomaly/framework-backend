@@ -1,4 +1,5 @@
 using System.Net;
+using System.Net.Mail;
 using System.Text;
 using System.Text.Json;
 using Microsoft.AspNetCore.WebUtilities;
@@ -10,10 +11,12 @@ namespace framework_backend.Tests;
 
 public sealed class NotesShareEmailTests
 {
-    [Fact]
-    public async Task StoredVerifiedEmail_WinsWithoutCallingGitHubAndProducesCanonicalContent()
+    [Theory]
+    [InlineData("notes@example.test")]
+    [InlineData("Contact Form <notes@example.test>")]
+    public async Task StoredVerifiedEmail_WinsWithoutCallingGitHubAndProducesCanonicalContent(string contactSender)
     {
-        using var fixture = new Fixture("verified@example.test");
+        using var fixture = new Fixture("verified@example.test", from: contactSender);
         var grant = Grant();
         var result = await fixture.Notifier.NotifyAsync(grant, "Roadmap & {{Inviter}} <script>\nNew", "owner", default);
 
@@ -24,7 +27,9 @@ public sealed class NotesShareEmailTests
         using var body = JsonDocument.Parse(sent.Body);
         var root = body.RootElement;
         Assert.Equal("verified@example.test", root.GetProperty("to")[0].GetString());
-        Assert.Equal("Notes <notes@example.test>", root.GetProperty("sender").GetString());
+        var sender = new MailAddress(root.GetProperty("sender").GetString()!);
+        Assert.Equal("Darketomaly Notes", sender.DisplayName);
+        Assert.Equal("notes@example.test", sender.Address);
         Assert.False(root.GetProperty("fastaccept").GetBoolean());
         Assert.DoesNotContain("\n", root.GetProperty("subject").GetString());
         var html = root.GetProperty("html_body").GetString()!;

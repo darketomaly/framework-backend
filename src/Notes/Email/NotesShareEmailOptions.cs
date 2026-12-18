@@ -5,6 +5,8 @@ namespace framework_backend;
 
 public sealed record NotesShareEmailOptions(string? ApiKey, string? From, string BoardUrl, string? GitHubToken)
 {
+    public const string SenderDisplayName = "Darketomaly Notes";
+
     public TimeSpan RecipientTimeout { get; init; } = TimeSpan.FromSeconds(5);
     public TimeSpan SendTimeout { get; init; } = TimeSpan.FromSeconds(10);
 

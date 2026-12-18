@@ -1,3 +1,5 @@
+using System.Net.Mail;
+
 namespace framework_backend;
 
 public interface INotesShareEmailNotifier
@@ -36,8 +38,9 @@ public sealed class NotesShareEmailNotifier(
             return new("not_requested", "request_cancelled");
         }
         var content = NotesShareEmailTemplate.Render(inviterLogin, boardTitle, grant.Role, link);
+        var sender = new MailAddress(new MailAddress(options.From).Address, NotesShareEmailOptions.SenderDisplayName);
         var outcome = await emailClient.SendAsync(new Smtp2GoEmail(
-            options.From, [recipient.Email], content.Subject, content.Html, content.Text, [], false),
+            sender.ToString(), [recipient.Email], content.Subject, content.Html, content.Text, [], false),
             options.ApiKey, options.SendTimeout, cancellationToken);
         logger.LogInformation("Notes share notification for grant {GrantId}: {Outcome}.", grant.GrantId, outcome);
         return outcome switch

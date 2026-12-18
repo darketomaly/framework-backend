@@ -132,11 +132,11 @@ Configure these on **framework-backend only** and restart/redeploy:
 | Setting | Purpose |
 |---|---|
 | `SMTP2GO_API_KEY` | Existing SMTP2GO API key, shared with the contact integration. |
-| `CONTACT_EMAIL_FROM` | Existing contact-form sender, reused for collaborator notifications with the same SMTP2GO-verified address/domain. |
+| `CONTACT_EMAIL_FROM` | Existing contact-form sender address, reused for collaborator notifications with the Notes-only display name **Darketomaly Notes**. |
 | `NOTES_SHARE_EMAIL_BOARD_URL` | Optional HTTPS page URL, default `https://darketomaly.com/tools/notes`. Must have no credentials, query or fragment. |
 | `GITHUB_API_TOKEN` | Existing GitHub token; needed only for the public-email fallback, not stored verified contacts. |
 
-The contact form and collaborator notifications both run in this backend, so the existing sender and API key need no cross-repository handoff or new mail variables. `CONTACT_EMAIL_TO` remains the contact form's destination; collaborator emails go to the resolved collaborator address instead.
+The contact form and collaborator notifications both run in this backend, so the existing sender and API key need no cross-repository handoff, new mail variables or separate SMTP2GO user. Notes takes the address from either a bare or display-name-formatted `CONTACT_EMAIL_FROM` and applies `NotesShareEmailOptions.SenderDisplayName` (**Darketomaly Notes**) per message. The contact form retains its configured sender name/address unchanged. `CONTACT_EMAIL_TO` remains the contact form's destination; collaborator emails go to the resolved collaborator address instead.
 
 Recipient resolution first reads the signed, verified sign-in contact from `auth_user_contacts` by stable GitHub user ID. If absent or undeliverable, an authenticated `GET https://api.github.com/user/{numeric-id}` reads only that user's public profile email; the returned ID and user type must match. Private email is not obtainable this way. Null addresses and GitHub `noreply.github.com` / `users.noreply.github.com` addresses are not used. Lookup/storage failures are explicit, not treated as a successful missing-email lookup, and public fallback addresses are not persisted.
 
