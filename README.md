@@ -391,6 +391,40 @@ Credentialed CORS for notes document endpoints is restricted to:
 
 The auth/document CORS policies expose `Retry-After` so credentialed browser clients can honor server cooldowns.
 
+#### Recurring save failures reported as CORS errors
+
+`Program.cs` registers the strict `NotesCloudSync` policy and runs `UseCors()`. Both document routes in `NotesDocumentApi.Configure` must retain `.RequireCors(NotesCorsPolicyName)`. Credentialed responses must echo the approved origin, not `*`; success, authentication, validation, conflict and storage-error responses all need the same policy. Do not switch Notes to the broader `Website` policy.
+
+Keep earlier repairs distinct:
+
+- The December 8 `/contact` failure happened after email delivery because that endpoint was missing `.RequireCors("Website")`. That backend fix is already present; it is not evidence that document endpoints are missing their policy.
+- Earlier long document uploads required the Notes client's UTF-8-size-aware deadline. Small PUTs retain 15 seconds; larger immutable attempts receive an upload allowance capped at 120 seconds. Increasing a client deadline does not repair an API or edge rejection.
+
+On December 19, 2026, public checks of `https://api.darketomaly.com/v1/notes/document` returned **204 for PUT preflight** and **401 for an unauthenticated GET**, both with `Access-Control-Allow-Origin: https://notes.darketomaly.com` and `Access-Control-Allow-Credentials: true`. These observations verify those responses only, not an authenticated save or the cause of the reported failure. No authenticated PUT, database operation or deployment was performed.
+
+Use these read-only PowerShell probes without cookies or tokens:
+
+```powershell
+curl.exe --silent --show-error --max-time 20 -D - -o NUL -X OPTIONS 'https://api.darketomaly.com/v1/notes/document' -H 'Origin: https://notes.darketomaly.com' -H 'Access-Control-Request-Method: PUT' -H 'Access-Control-Request-Headers: content-type'
+curl.exe --silent --show-error --max-time 20 -D - -o NUL 'https://api.darketomaly.com/v1/notes/document' -H 'Origin: https://notes.darketomaly.com'
+```
+
+For the **actual failed save**, inspect DevTools Network, filter `/v1/notes/document`, and distinguish OPTIONS from PUT. Record the status (or failed/pending/cancelled state), elapsed time, request byte count where available, response `error`/`message`, and `x-railway-request-id` / `CF-Ray` when present. Correlate with backend/edge logs at that time. Do not share document contents, request bodies, cookies, authorization headers or credentials.
+
+| Observed failure | Next investigation |
+|---|---|
+| OPTIONS lacks the approved-origin/credentials headers | Check the actual Origin, selected route policy, deployed backend revision and any edge interception. |
+| PUT returns 413 | Compare upload bytes with the effective backend/edge body limit; retained embedded images still enlarge whole-document saves. Do not remove all upload bounds. |
+| PUT returns 500/503 | Inspect the corresponding backend exception/storage failure, not only the browser's CORS message. |
+| PUT returns 502/504 or an edge-generated error | Inspect backend availability/restarts, resource limits and proxy deadlines. An edge response may never pass through application CORS middleware. |
+| PUT returns 401/403 | Check the authenticated session and current scoped permission; CORS must not become an authentication bypass. |
+| PUT returns 409 | Preserve local work and follow conflict recovery; do not reset the base version or overwrite the committed document. |
+| Fetch only reports failed/cancelled/pending | Capture Network timing and server/edge evidence. JavaScript cannot distinguish a blocked CORS response from every network failure. |
+
+Keep the page open while work is unacknowledged and use the existing authorized JSON recovery Download when available. Do not refresh to diagnose a save failure, treat tab-sync delivery as persistence, use `mode: "no-cors"`, or claim success without the current-scope save acknowledgement.
+
+After an evidenced runtime fix, document the original status/log cause, affected source/configuration, focused regression and required deployment here. Recheck preflight plus authenticated PUT -> Saved -> reload through the original Notes origin and scope. Public preflight/401 checks alone cannot close the incident.
+
 ### Database migration
 
 The SQL in `src\Database\Migrations` remains the ordered installation/upgrade contract, not obsolete handoff material. Apply only pending migrations through the authorized migration process:
