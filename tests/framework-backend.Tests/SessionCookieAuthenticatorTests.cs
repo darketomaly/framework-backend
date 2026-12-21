@@ -25,6 +25,23 @@ public sealed class SessionCookieAuthenticatorTests
         Assert.NotNull(result.User);
         Assert.Equal(777, result.User!.Id);
         Assert.Equal("test-user", result.User.Login);
+        Assert.InRange(result.User.IssuedAt!.Value, DateTimeOffset.UtcNow.AddMinutes(-1), DateTimeOffset.UtcNow);
+    }
+
+    [Theory]
+    [InlineData(null)]
+    [InlineData("invalid")]
+    [InlineData(-1L)]
+    [InlineData(long.MaxValue)]
+    public void Authenticate_UnavailableLegacyIssuanceMetadataDoesNotRevokeTheSession(object? issuedAt)
+    {
+        var token = CreateSessionToken(777, 3600, issuedAt: issuedAt, includeIssuedAt: issuedAt is not null);
+        var authenticator = new SessionCookieAuthenticator(
+            new SessionCookieAuthOptions(SessionCookieName, SessionSecret));
+        var result = authenticator.Authenticate(CreateRequestWithCookie(token));
+
+        Assert.Equal(SessionAuthenticationStatus.Authenticated, result.Status);
+        Assert.Null(result.User?.IssuedAt);
     }
 
     [Fact]
@@ -151,12 +168,13 @@ public sealed class SessionCookieAuthenticatorTests
         return context.Request;
     }
 
-    private static string CreateSessionToken(long userId, int expiresInSeconds, object? version = null, object? notificationContact = null)
+    private static string CreateSessionToken(
+        long userId, int expiresInSeconds, object? version = null, object? notificationContact = null,
+        object? issuedAt = null, bool includeIssuedAt = true)
     {
         var now = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
         var payload = new Dictionary<string, object?>
         {
-            ["iat"] = now,
             ["exp"] = now + expiresInSeconds,
             ["user"] = new
             {
@@ -167,6 +185,7 @@ public sealed class SessionCookieAuthenticatorTests
                 avatarUrl = (string?)null
             }
         };
+        if (includeIssuedAt) payload["iat"] = issuedAt ?? now;
         if (version is not null) payload["version"] = version;
         if (notificationContact is not null) payload["notificationContact"] = notificationContact;
         var payloadJson = JsonSerializer.Serialize(payload);

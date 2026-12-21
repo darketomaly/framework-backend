@@ -182,12 +182,15 @@ public sealed partial class NotesShareGrantsApiTests
             var parameters = new Dictionary<string, object>
             {
                 ["actorUserId"] = actor, ["query"] = "", ["hasCursor"] = false,
+                ["actorLogin"] = DBNull.Value, ["actorIssuedAt"] = DateTimeOffset.UnixEpoch,
                 ["afterSortGroup"] = 1, ["afterOwnerUserId"] = 0L,
                 ["afterWorkspaceId"] = "", ["afterBoardId"] = "", ["fetchLimit"] = 51
             };
             await AssertSharingQueryCannotReadBodiesAsync(database, sql, parameters);
             await using var explain = new NpgsqlCommand("EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) " + sql, database);
-            foreach (var parameter in parameters) explain.Parameters.AddWithValue(parameter.Key, parameter.Value);
+            foreach (var parameter in parameters)
+                if (parameter.Value is DBNull) explain.Parameters.AddWithValue(parameter.Key, NpgsqlTypes.NpgsqlDbType.Text, DBNull.Value);
+                else explain.Parameters.AddWithValue(parameter.Key, parameter.Value);
             var plan = (string)(await explain.ExecuteScalarAsync())!;
             var indexes = Regex.Matches(plan, "\"Index Name\":\\s*\"([^\"]+)\"")
                 .Select(match => match.Groups[1].Value).Distinct().ToArray();
@@ -200,5 +203,56 @@ public sealed partial class NotesShareGrantsApiTests
             Assert.Contains(indexes, index => index is "idx_notes_share_grants_active_principal_lookup"
                 or "idx_notes_share_grants_active_owner_scope" or "uq_notes_share_grants_active_scope_principal");
         }
+    }
+
+    [LocalPostgresFact]
+    public async Task PostgresBoardListing_ProfilesReuseKnownNamesAndExistingSessionsWithoutChangingDocuments()
+    {
+        await using var database = await OpenSharingTestDatabaseAsync();
+        await SeedSharingDatabaseAsync(database);
+        var documents = new PostgresNotesDocumentRepository();
+        foreach (var owner in new long[] { 98510, 98512 })
+            Assert.NotNull(await documents.InsertInitialAsync(owner, "profiles",
+                """{"rootBoard":{"id":"profile-home","title":"Profile home","items":[]}}""", default));
+        await ExecuteSharingSqlAsync(database,
+            """
+            INSERT INTO notes_share_grants
+                (owner_user_id, workspace_id, scope_root_board_id, principal_user_id, principal_login, role)
+            VALUES
+                (98101, 'sharing-test', 'board-0', 98510, 'known-owner', 'viewer'),
+                (98101, 'sharing-test', 'board-0', 98512, NULL, 'viewer'),
+                (98510, 'profiles', 'profile-home', 98511, NULL, 'viewer'),
+                (98512, 'profiles', 'profile-home', 98511, NULL, 'viewer');
+            """);
+        var migration = await File.ReadAllTextAsync(Path.Combine(
+            AppContext.BaseDirectory, "..", "..", "..", "..", "..",
+            "src", "Database", "Migrations", "20261221_notes_board_owner_profiles.sql"));
+        await ExecuteSharingSqlAsync(database, migration);
+        var repository = new PostgresNotesBoardListingRepository();
+        var first = await repository.ListAccessibleAsync(98511, new("", 50, null), default);
+        Assert.Equal("known-owner", first.Boards.Single(board => board.OwnerUserId == 98510).OwnerLogin);
+        Assert.Null(first.Boards.Single(board => board.OwnerUserId == 98512).OwnerLogin);
+        var original = await documents.GetAsync(98510, "profiles", default);
+        var issuedAt = DateTimeOffset.FromUnixTimeSeconds(DateTimeOffset.UtcNow.AddDays(-7).ToUnixTimeSeconds());
+        var ownerPage = await repository.ListAccessibleAsync(98510, new("Profile", 50, null), default,
+            new("signed-owner", issuedAt));
+        Assert.Equal("signed-owner", Assert.Single(ownerPage.Boards).OwnerLogin);
+        await using var tuple = new NpgsqlCommand(
+            "SELECT xmin::text FROM notes_board_owner_profiles WHERE github_user_id = 98510", database);
+        var unchangedTuple = await tuple.ExecuteScalarAsync();
+        await repository.ListAccessibleAsync(98510, new("", 50, null), default, new("signed-owner", issuedAt));
+        await repository.ListAccessibleAsync(98510, new("", 50, null), default, new("stale-owner", issuedAt.AddDays(-1)));
+        await repository.ListAccessibleAsync(98510, new("", 50, null), default, new("legacy-owner", DateTimeOffset.UnixEpoch));
+        Assert.Equal(unchangedTuple, await tuple.ExecuteScalarAsync());
+        var renamed = await repository.ListAccessibleAsync(98510, new("", 50, null), default,
+            new("renamed-owner", issuedAt.AddDays(1)));
+        Assert.Equal("renamed-owner", renamed.Boards.Single(board => board.OwnerUserId == 98510).OwnerLogin);
+        await ExecuteSharingSqlAsync(database, migration);
+        var viewer = await repository.ListAccessibleAsync(98511, new("", 50, null), default,
+            new("viewer-login", issuedAt.AddDays(2)));
+        Assert.Equal("renamed-owner", viewer.Boards.Single(board => board.OwnerUserId == 98510).OwnerLogin);
+        Assert.Null(viewer.Boards.Single(board => board.OwnerUserId == 98512).OwnerLogin);
+        Assert.All(viewer.Boards, board => Assert.Equal("viewer", board.EffectiveRole));
+        Assert.Equal(original, await documents.GetAsync(98510, "profiles", default));
     }
 }

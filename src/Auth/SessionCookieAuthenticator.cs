@@ -19,7 +19,8 @@ public sealed record AuthenticatedSessionUser(
     string? Name,
     string? Email,
     string? AvatarUrl,
-    VerifiedNotificationContact? NotificationContact = null);
+    VerifiedNotificationContact? NotificationContact = null,
+    DateTimeOffset? IssuedAt = null);
 
 public sealed record VerifiedNotificationContact(string? Email, DateTimeOffset CheckedAt);
 
@@ -234,7 +235,16 @@ public sealed class SessionCookieAuthenticator : ISessionCookieAuthenticator
                     DateTimeOffset.FromUnixTimeMilliseconds(checkedAt));
             }
 
-            user = new AuthenticatedSessionUser(userId, login, name, email, avatarUrl, notificationContact);
+            DateTimeOffset? issuedAt = null;
+            if (root.TryGetProperty("iat", out var issuedAtElement) &&
+                issuedAtElement.ValueKind == JsonValueKind.Number &&
+                issuedAtElement.TryGetInt64(out var issuedAtUnix) &&
+                issuedAtUnix > 0 && issuedAtUnix <= currentUnix + 60 && issuedAtUnix < expUnix)
+            {
+                issuedAt = DateTimeOffset.FromUnixTimeSeconds(issuedAtUnix);
+            }
+
+            user = new AuthenticatedSessionUser(userId, login, name, email, avatarUrl, notificationContact, issuedAt);
             return true;
         }
         catch (JsonException)

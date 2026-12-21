@@ -1,4 +1,5 @@
 using Npgsql;
+using NpgsqlTypes;
 using System.Text.Json;
 
 namespace framework_backend;
@@ -6,13 +7,15 @@ namespace framework_backend;
 public interface INotesBoardListingRepository
 {
     Task<NotesBoardListPage> ListAccessibleAsync(
-        long actorUserId, NotesBoardListRequest request, CancellationToken cancellationToken);
+        long actorUserId, NotesBoardListRequest request, CancellationToken cancellationToken,
+        NotesBoardActorProfile? actorProfile = null);
 }
 
 public sealed class PostgresNotesBoardListingRepository : INotesBoardListingRepository
 {
     public async Task<NotesBoardListPage> ListAccessibleAsync(
-        long actorUserId, NotesBoardListRequest request, CancellationToken cancellationToken)
+        long actorUserId, NotesBoardListRequest request, CancellationToken cancellationToken,
+        NotesBoardActorProfile? actorProfile = null)
     {
         await using var database = await PostgresConnectionFactory.ConnectAsync(cancellationToken)
             ?? throw new NotesRepositoryUnavailableException(
@@ -21,7 +24,18 @@ public sealed class PostgresNotesBoardListingRepository : INotesBoardListingRepo
         {
             await using var command = new NpgsqlCommand(
                 """
-                WITH active_grants AS MATERIALIZED (
+                WITH profile_update AS (
+                    INSERT INTO notes_board_owner_profiles (github_user_id, login, session_issued_at)
+                    SELECT @actorUserId, @actorLogin, @actorIssuedAt
+                    WHERE @actorLogin IS NOT NULL
+                    ON CONFLICT (github_user_id) DO UPDATE
+                    SET login = EXCLUDED.login,
+                        session_issued_at = EXCLUDED.session_issued_at,
+                        updated_at = NOW()
+                    WHERE EXCLUDED.session_issued_at > notes_board_owner_profiles.session_issued_at
+                    RETURNING github_user_id, login
+                ),
+                active_grants AS MATERIALIZED (
                     SELECT grant_row.owner_user_id, grant_row.workspace_id,
                            grant_row.scope_root_board_id, grant_row.role
                     FROM notes_share_grants grant_row
@@ -75,11 +89,16 @@ public sealed class PostgresNotesBoardListingRepository : INotesBoardListingRepo
                              ON ancestor.owner_user_id = page.owner_user_id
                             AND ancestor.workspace_id = page.workspace_id
                             AND ancestor.board_id = chain.board_id
-                       ), '[]'::jsonb)::text AS ancestors
+                       ), '[]'::jsonb)::text AS ancestors,
+                       COALESCE(profile_update.login, owner_profile.login) AS owner_login
                 FROM page
+                LEFT JOIN profile_update ON profile_update.github_user_id = page.owner_user_id
+                LEFT JOIN notes_board_owner_profiles owner_profile ON owner_profile.github_user_id = page.owner_user_id
                 ORDER BY page.sort_group, page.owner_user_id, page.workspace_id COLLATE "C", page.board_id COLLATE "C"
                 """, database);
             command.Parameters.AddWithValue("actorUserId", actorUserId);
+            command.Parameters.AddWithValue("actorLogin", NpgsqlDbType.Text, (object?)actorProfile?.Login ?? DBNull.Value);
+            command.Parameters.AddWithValue("actorIssuedAt", actorProfile?.IssuedAt ?? DateTimeOffset.UnixEpoch);
             command.Parameters.AddWithValue("query", request.Query);
             command.Parameters.AddWithValue("hasCursor", request.After is not null);
             command.Parameters.AddWithValue("afterSortGroup", request.After?.OwnerUserId == actorUserId ? 0 : 1);
@@ -94,7 +113,8 @@ public sealed class PostgresNotesBoardListingRepository : INotesBoardListingRepo
                 boards.Add(new(reader.GetInt64(0), reader.GetString(1), reader.GetString(2),
                     reader.GetString(3), reader.GetString(4),
                     JsonSerializer.Deserialize<NotesAccessibleBoardAncestorDto[]>(reader.GetString(5))
-                        ?? throw new NotesRepositoryUnavailableException("Board ancestry metadata is invalid.")));
+                        ?? throw new NotesRepositoryUnavailableException("Board ancestry metadata is invalid."),
+                    reader.IsDBNull(6) ? null : reader.GetString(6)));
             var hasMore = boards.Count > request.Limit;
             if (hasMore) boards.RemoveAt(boards.Count - 1);
             return new(boards, hasMore);

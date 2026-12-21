@@ -47,10 +47,10 @@ public sealed class NotesBoardsApiTests
     {
         await using var fixture = await CreateFixtureAsync();
         fixture.Repository.Page = new([
-            new(ActorUserId, "default", "home", "Home", "owner"),
-            new(9001, "work", "company", "Company", "viewer")
+            new(ActorUserId, "default", "home", "Home", "owner", OwnerLogin: "fixture-user"),
+            new(9001, "work", "company", "Company", "viewer", OwnerLogin: "company-owner")
         ], false);
-        using var response = await SendAsync(fixture.Client, "?userId=9001&ownerUserId=9001&workspaceId=hidden");
+        using var response = await SendAsync(fixture.Client, "?userId=9001&ownerUserId=9001&workspaceId=hidden&ownerLogin=spoofed");
         Assert.Equal(HttpStatusCode.OK, response.StatusCode);
         Assert.True(response.Headers.CacheControl?.NoStore);
         var payload = await ReadListAsync(response);
@@ -58,12 +58,15 @@ public sealed class NotesBoardsApiTests
         Assert.Equal(fixture.Repository.Page.Boards, payload.Boards);
         Assert.Null(payload.NextCursor);
         Assert.Equal(ActorUserId, fixture.Repository.ActorUserId);
+        Assert.Equal("fixture-user", fixture.Repository.Profile?.Login);
+        Assert.InRange(fixture.Repository.Profile!.IssuedAt,
+            DateTimeOffset.UtcNow.AddHours(-1).AddMinutes(-1), DateTimeOffset.UtcNow.AddHours(-1).AddMinutes(1));
         Assert.Equal(new NotesBoardListRequest(string.Empty, 50, null), fixture.Repository.Request);
         using var json = JsonDocument.Parse(await response.Content.ReadAsStringAsync());
         Assert.Equal(["boards", "contractVersion", "nextCursor"],
             json.RootElement.EnumerateObject().Select(property => property.Name).Order().ToArray());
         Assert.All(json.RootElement.GetProperty("boards").EnumerateArray(), board =>
-            Assert.Equal(["boardId", "boardTitle", "effectiveRole", "ownerUserId", "workspaceId"],
+            Assert.Equal(["boardId", "boardTitle", "effectiveRole", "ownerLogin", "ownerUserId", "workspaceId"],
                 board.EnumerateObject().Select(property => property.Name).Order().ToArray()));
     }
 
@@ -232,15 +235,18 @@ public sealed class NotesBoardsApiTests
         public int CallCount { get; private set; }
         public long ActorUserId { get; private set; }
         public NotesBoardListRequest? Request { get; private set; }
+        public NotesBoardActorProfile? Profile { get; private set; }
         public NotesBoardListPage Page { get; set; } = new([], false);
         public NotesRepositoryUnavailableException? Failure { get; set; }
         public Task<NotesBoardListPage> ListAccessibleAsync(
-            long actorUserId, NotesBoardListRequest request, CancellationToken cancellationToken)
+            long actorUserId, NotesBoardListRequest request, CancellationToken cancellationToken,
+            NotesBoardActorProfile? actorProfile = null)
         {
             cancellationToken.ThrowIfCancellationRequested();
             CallCount++;
             ActorUserId = actorUserId;
             Request = request;
+            Profile = actorProfile;
             if (Failure is not null) throw Failure;
             return Task.FromResult(Page);
         }

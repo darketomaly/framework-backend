@@ -38,7 +38,18 @@ public static class NotesBoardsApi
 
         try
         {
-            var page = await boardRepository.ListAccessibleAsync(actorUserId, request, cancellationToken);
+            NotesBoardActorProfile? profile = null;
+            if (actorUserId > 0 &&
+                NotesSharingContracts.TryNormalizeGitHubLogin(auth.User.Login, out var login, out _) &&
+                string.Equals(login, auth.User.Login, StringComparison.Ordinal))
+            {
+                profile = new(login, auth.User.IssuedAt ?? DateTimeOffset.UnixEpoch);
+            }
+            else
+            {
+                Console.WriteLine($"[NotesBoardsApi] GitHub login metadata is unavailable for authenticated user {actorUserId}.");
+            }
+            var page = await boardRepository.ListAccessibleAsync(actorUserId, request, cancellationToken, profile);
             var nextCursor = page.HasMore
                 ? NotesBoardListingContracts.CreateCursor(actorUserId, request.Query, page.Boards[^1])
                 : null;

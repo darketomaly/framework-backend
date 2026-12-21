@@ -96,6 +96,8 @@ public sealed record NotesBoardListRequest(string Query, int Limit, NotesBoardLi
 
 public sealed record NotesBoardListPage(IReadOnlyList<NotesAccessibleBoardDto> Boards, bool HasMore);
 
+public sealed record NotesBoardActorProfile(string Login, DateTimeOffset IssuedAt);
+
 public sealed record NotesAccessibleBoardAncestorDto(
     [property: JsonPropertyName("boardId")] string BoardId,
     [property: JsonPropertyName("boardTitle")] string BoardTitle,
@@ -108,7 +110,8 @@ public sealed record NotesAccessibleBoardDto(
     [property: JsonPropertyName("boardTitle")] string BoardTitle,
     [property: JsonPropertyName("effectiveRole")] string EffectiveRole,
     [property: JsonPropertyName("ancestors"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
-    IReadOnlyList<NotesAccessibleBoardAncestorDto>? Ancestors = null);
+    IReadOnlyList<NotesAccessibleBoardAncestorDto>? Ancestors = null,
+    [property: JsonPropertyName("ownerLogin")] string? OwnerLogin = null);
 
 public sealed record ListNotesAccessibleBoardsResponseDto(
     [property: JsonPropertyName("contractVersion")] string ContractVersion,

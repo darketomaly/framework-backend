@@ -90,11 +90,13 @@ public sealed partial class NotesShareGrantsApiTests
                 CREATE ROLE notes_collaborator_probe NOLOGIN;
                 GRANT SELECT (user_id, workspace_id) ON notes_documents TO notes_collaborator_probe;
                 GRANT SELECT ON notes_board_index, notes_share_grants, notes_share_invitations TO notes_collaborator_probe;
+                GRANT SELECT, INSERT, UPDATE ON notes_board_owner_profiles TO notes_collaborator_probe;
                 SET LOCAL ROLE notes_collaborator_probe;
                 """);
             await using var probe = new NpgsqlCommand(sql, database, transaction);
             foreach (var name in Regex.Matches(sql, @"@(\w+)").Select(match => match.Groups[1].Value).Distinct())
-                probe.Parameters.AddWithValue(name, parameters[name]);
+                if (parameters[name] is DBNull) probe.Parameters.AddWithValue(name, NpgsqlTypes.NpgsqlDbType.Text, DBNull.Value);
+                else probe.Parameters.AddWithValue(name, parameters[name]);
             Assert.NotNull(await probe.ExecuteScalarAsync());
             var denial = await Assert.ThrowsAsync<PostgresException>(() =>
                 ExecuteSharingSqlAsync(database, "SELECT document FROM notes_documents LIMIT 1"));
@@ -130,7 +132,7 @@ public sealed partial class NotesShareGrantsApiTests
         {
             "20261130_notes_documents.sql", "20261201_notes_sharing_foundation.sql",
             "20261206_notes_sharing_stage3_data_foundation.sql", "20261207_notes_board_index_foundation.sql",
-            "20261211_notes_save_identity.sql"
+            "20261211_notes_save_identity.sql", "20261221_notes_board_owner_profiles.sql"
         })
         {
             var file = Path.Combine(AppContext.BaseDirectory, "..", "..", "..", "..", "..",
